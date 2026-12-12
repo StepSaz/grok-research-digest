@@ -1,0 +1,12 @@
+[build]
+  command = "npm run build"
+  functions = "netlify/functions"
+  publish = "examples"
+
+[functions]
+  node_bundler = "esbuild"
+  directory = "netlify/functions"
+
+# Example weekly schedule. Enable in the Netlify UI / cron settings as needed.
+# [[functions."digest-background"]]
+# schedule = "@weekly"

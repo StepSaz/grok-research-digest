@@ -1,0 +1,67 @@
+import { describe, expect, it } from "vitest";
+import { MOCK_SOURCE_ITEMS } from "../src/fixtures/mock-sources.js";
+import type { DigestDraft, PipelineConfig } from "../src/pipeline/types.js";
+import { extractUrls, validateDraft } from "../src/validate/validator.js";
+import pipelineConfig from "../src/config/pipeline.json";
+
+const config = pipelineConfig as PipelineConfig;
+
+function draftWith(body: string, citations: string[]): DigestDraft {
+  return {
+    title: "Test digest",
+    summary: "Summary",
+    body,
+    sections: [],
+    citations,
+    topic: "AI agents",
+    generatedAt: "2026-03-07T00:00:00.000Z",
+  };
+}
+
+describe("validateDraft", () => {
+  const window = {
+    since: new Date("2026-01-01T00:00:00.000Z"),
+    until: new Date("2026-12-31T23:59:59.000Z"),
+  };
+
+  it("extracts urls from markdown", () => {
+    expect(
+      extractUrls("See https://example.com/a and [x](https://example.com/b)."),
+    ).toEqual(["https://example.com/a", "https://example.com/b"]);
+  });
+
+  it("passes when all URLs exist in the source pool", () => {
+    const urls = MOCK_SOURCE_ITEMS.slice(0, 3).map((item) => item.canonicalUrl);
+    const report = validateDraft({
+      draft: draftWith(
+        `## Notes\n\n- one ([s](${urls[0]}))\n- two ([s](${urls[1]}))\n- three ([s](${urls[2]}))\n\n${"x".repeat(220)}`,
+        urls,
+      ),
+      items: MOCK_SOURCE_ITEMS,
+      window,
+      config,
+    });
+
+    expect(report.passed).toBe(true);
+    expect(report.rejectedUrls).toEqual([]);
+    expect(report.linkCount).toBeGreaterThanOrEqual(2);
+  });
+
+  it("rejects fabricated / hallucinated URLs", () => {
+    const real = MOCK_SOURCE_ITEMS[0]!.canonicalUrl;
+    const fake = "https://totally-made-up.example/hallucinated-paper";
+    const report = validateDraft({
+      draft: draftWith(
+        `Claim backed by a fake link ([nope](${fake})) and a real one ([ok](${real})).\n\n${"y".repeat(220)}`,
+        [real, fake],
+      ),
+      items: MOCK_SOURCE_ITEMS,
+      window,
+      config,
+    });
+
+    expect(report.passed).toBe(false);
+    expect(report.rejectedUrls).toContain(fake);
+    expect(report.issues.some((issue) => issue.code.startsWith("hallucinated"))).toBe(true);
+  });
+});

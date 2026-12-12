@@ -1,0 +1,51 @@
+{
+  "rss": [
+    {
+      "id": "hn-frontpage",
+      "name": "Hacker News Front Page",
+      "url": "https://hnrss.org/frontpage",
+      "tags": ["tech", "hn"]
+    },
+    {
+      "id": "simonwillison",
+      "name": "Simon Willison's Weblog",
+      "url": "https://simonwillison.net/atom/everything/",
+      "tags": ["ai", "engineering"]
+    },
+    {
+      "id": "openai-blog",
+      "name": "OpenAI Blog",
+      "url": "https://openai.com/blog/rss.xml",
+      "tags": ["ai", "openai"]
+    },
+    {
+      "id": "anthropic-news",
+      "name": "Anthropic News",
+      "url": "https://www.anthropic.com/news/rss.xml",
+      "tags": ["ai", "anthropic"]
+    },
+    {
+      "id": "xai-blog",
+      "name": "xAI Blog",
+      "url": "https://x.ai/blog/rss.xml",
+      "tags": ["ai", "xai"]
+    }
+  ],
+  "hnQueries": [
+    {
+      "id": "ai-agents",
+      "query": "AI agents",
+      "tags": ["ai", "agents"]
+    },
+    {
+      "id": "llm-tools",
+      "query": "LLM tools",
+      "tags": ["ai", "llm"]
+    },
+    {
+      "id": "grok-xai",
+      "query": "Grok xAI",
+      "tags": ["ai", "xai"]
+    }
+  ]
+}
