@@ -2,7 +2,8 @@ import type { SourceItem } from "../pipeline/types.js";
 
 export const DEFAULT_XAI_BASE_URL = "https://api.x.ai/v1";
 
-export interface SearchParameters {
+/** Internal search options. Never serialized as deprecated `search_parameters`. */
+export interface SearchOptions {
   mode?: "auto" | "on" | "off";
   sources?: Array<{ type: "web" | "x" | "news" }>;
   from_date?: string;
@@ -21,18 +22,15 @@ export interface ChatOptions {
   messages: ChatMessage[];
   temperature?: number;
   json?: boolean;
-  search?: SearchParameters;
   maxRetries?: number;
 }
 
 export interface LiveSearchOptions {
   model: string;
   query: string;
-  search: SearchParameters;
+  search: SearchOptions;
   temperature?: number;
   maxRetries?: number;
-  /** Used when a result has no publication date. Must fall inside the gather window. */
-  fallbackPublishedAt?: string;
 }
 
 export interface GrokChatResponse {
@@ -48,6 +46,7 @@ export interface GrokProvider {
     content: string;
     items: SourceItem[];
     citations: string[];
+    raw?: unknown;
   }>;
 }
 
@@ -61,14 +60,14 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export function buildSearchParameters(input: {
+export function buildSearchOptions(input: {
   mode?: "auto" | "on" | "off";
   sources?: Array<"web" | "x" | "news">;
   fromDate?: string;
   toDate?: string;
   maxSearchResults?: number;
   returnCitations?: boolean;
-}): SearchParameters {
+}): SearchOptions {
   return {
     mode: input.mode ?? "auto",
     sources: (input.sources ?? ["web", "x"]).map((type) => ({ type })),
@@ -79,13 +78,14 @@ export function buildSearchParameters(input: {
   };
 }
 
+/** @deprecated Use buildSearchOptions. Kept as an alias for older call sites/tests. */
+export const buildSearchParameters = buildSearchOptions;
+
 /**
- * Maps classic live-search `search_parameters` into the modern xAI agent tools
- * (`web_search` / `x_search`) used by the Responses API.
+ * Maps search options into current xAI Responses agent tools.
+ * Never emits the removed `search_parameters` field.
  */
-export function searchParametersToTools(
-  search: SearchParameters,
-): Array<Record<string, unknown>> {
+export function searchOptionsToTools(search: SearchOptions): Array<Record<string, unknown>> {
   const tools: Array<Record<string, unknown>> = [];
   const types = new Set((search.sources ?? [{ type: "web" }, { type: "x" }]).map((s) => s.type));
 
@@ -103,6 +103,9 @@ export function searchParametersToTools(
   return tools;
 }
 
+/** @deprecated Use searchOptionsToTools. */
+export const searchParametersToTools = searchOptionsToTools;
+
 export function buildChatCompletionsBody(options: ChatOptions): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model: options.model,
@@ -112,12 +115,6 @@ export function buildChatCompletionsBody(options: ChatOptions): Record<string, u
 
   if (options.json) {
     body.response_format = { type: "json_object" };
-  }
-
-  // Preserve the classic live-search request shape for OpenAI-compatible clients
-  // and for deterministic request-shaping tests. Prefer Responses + tools for live calls.
-  if (options.search && options.search.mode !== "off") {
-    body.search_parameters = options.search;
   }
 
   return body;
@@ -133,9 +130,7 @@ export function buildResponsesBody(options: LiveSearchOptions): Record<string, u
       },
     ],
     temperature: options.temperature ?? 0.2,
-    tools: searchParametersToTools(options.search),
-    // Keep the classic shape available for inspection / migration helpers.
-    search_parameters: options.search,
+    tools: searchOptionsToTools(options.search),
   };
 }
 
@@ -169,31 +164,102 @@ function extractTextFromResponses(payload: unknown): string {
   return "";
 }
 
-function extractCitations(payload: unknown): string[] {
-  if (!payload || typeof payload !== "object") return [];
-  const data = payload as Record<string, unknown>;
-  const citations = data.citations;
-  if (!Array.isArray(citations)) return [];
-  return citations.filter((c): c is string => typeof c === "string");
+export function extractUrlCitationsFromPayload(payload: unknown): Array<{
+  url: string;
+  title?: string;
+}> {
+  const found: Array<{ url: string; title?: string }> = [];
+  const seen = new Set<string>();
+
+  const visit = (node: unknown): void => {
+    if (!node) return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (typeof node !== "object") return;
+
+    const obj = node as Record<string, unknown>;
+    const type = typeof obj.type === "string" ? obj.type : "";
+    const url =
+      typeof obj.url === "string"
+        ? obj.url
+        : typeof obj.uri === "string"
+          ? obj.uri
+          : undefined;
+
+    if (
+      url &&
+      (type === "url_citation" ||
+        type === "citation" ||
+        obj.annotations !== undefined ||
+        "start_index" in obj ||
+        "end_index" in obj)
+    ) {
+      const canonical = canonicalizeUrl(url);
+      if (!seen.has(canonical)) {
+        seen.add(canonical);
+        found.push({
+          url,
+          title: typeof obj.title === "string" ? obj.title : undefined,
+        });
+      }
+    }
+
+    if (Array.isArray(obj.annotations)) visit(obj.annotations);
+    if (Array.isArray(obj.citations)) {
+      for (const citation of obj.citations) {
+        if (typeof citation === "string") {
+          const canonical = canonicalizeUrl(citation);
+          if (!seen.has(canonical)) {
+            seen.add(canonical);
+            found.push({ url: citation });
+          }
+        } else {
+          visit(citation);
+        }
+      }
+    }
+    if (Array.isArray(obj.output)) visit(obj.output);
+    if (Array.isArray(obj.content)) visit(obj.content);
+  };
+
+  visit(payload);
+  return found;
 }
 
-export function resolvePublishedAt(
-  value: string | undefined,
-  fallbackPublishedAt: string,
-): string {
+function extractCitations(payload: unknown): string[] {
+  return extractUrlCitationsFromPayload(payload).map((item) => item.url);
+}
+
+export function parsePublishedAt(value: string | undefined): {
+  publishedAt: string;
+  dateUnknown: boolean;
+} {
   if (value) {
     const parsed = new Date(value);
-    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+    if (!Number.isNaN(parsed.getTime())) {
+      return { publishedAt: parsed.toISOString(), dateUnknown: false };
+    }
   }
-  return fallbackPublishedAt;
+  return { publishedAt: "", dateUnknown: true };
 }
 
 export function parseSearchItems(
   content: string,
-  citations: string[],
-  fallbackPublishedAt: string,
+  citations: Array<string | { url: string; title?: string }>,
+  payload?: unknown,
 ): SourceItem[] {
   const items: SourceItem[] = [];
+  const verifiedFromAnnotations = extractUrlCitationsFromPayload(payload);
+  const verifiedUrls = new Set(
+    verifiedFromAnnotations.map((item) => canonicalizeUrl(item.url)),
+  );
+  const hasAnnotationEvidence = verifiedUrls.size > 0;
+
+  const citationList = citations.map((entry) =>
+    typeof entry === "string" ? { url: entry } : entry,
+  );
 
   try {
     const parsed = JSON.parse(content) as {
@@ -210,36 +276,50 @@ export function parseSearchItems(
       for (const [index, item] of parsed.items.entries()) {
         if (!item.url || !item.title) continue;
         const canonicalUrl = canonicalizeUrl(item.url);
+        if (hasAnnotationEvidence && !verifiedUrls.has(canonicalUrl)) {
+          // Prefer verified Responses annotations over freeform model URLs.
+          continue;
+        }
+        const { publishedAt, dateUnknown } = parsePublishedAt(item.publishedAt);
         items.push({
           id: `search-${index}-${hashString(canonicalUrl)}`,
           title: item.title,
           url: item.url,
           canonicalUrl,
-          publishedAt: resolvePublishedAt(item.publishedAt, fallbackPublishedAt),
+          publishedAt,
+          dateUnknown,
           summary: item.summary,
           sourceName: item.sourceName ?? "Grok Live Search",
           kind: item.kind ?? "web",
-          tags: ["live-search"],
+          tags: ["live-search", ...(dateUnknown ? ["date-unknown"] : [])],
         });
       }
     }
   } catch {
-    // Fall through to citation-only items.
+    // Fall through to citation/annotation items.
   }
 
+  const fallbackSources =
+    verifiedFromAnnotations.length > 0
+      ? verifiedFromAnnotations
+      : hasAnnotationEvidence
+        ? []
+        : citationList;
+
   if (items.length === 0) {
-    for (const [index, url] of citations.entries()) {
-      const canonicalUrl = canonicalizeUrl(url);
+    for (const [index, entry] of fallbackSources.entries()) {
+      const canonicalUrl = canonicalizeUrl(entry.url);
       items.push({
         id: `citation-${index}-${hashString(canonicalUrl)}`,
-        title: `Search result ${index + 1}`,
-        url,
+        title: entry.title ?? `Search result ${index + 1}`,
+        url: entry.url,
         canonicalUrl,
-        publishedAt: fallbackPublishedAt,
+        publishedAt: "",
+        dateUnknown: true,
         summary: content.slice(0, 280),
         sourceName: "Grok Live Search",
-        kind: url.includes("x.com") || url.includes("twitter.com") ? "x" : "web",
-        tags: ["live-search"],
+        kind: entry.url.includes("x.com") || entry.url.includes("twitter.com") ? "x" : "web",
+        tags: ["live-search", "date-unknown"],
       });
     }
   }
@@ -316,11 +396,13 @@ export class GrokClient implements GrokProvider {
     content: string;
     items: SourceItem[];
     citations: string[];
+    raw?: unknown;
   }> {
     const prompt = [
       "Search the web and X for recent, citable material about the topic below.",
       "Return JSON with shape {\"items\":[{\"title\",\"url\",\"summary\",\"publishedAt\",\"sourceName\",\"kind\"}]}.",
-      "Only include real URLs you found. Prefer primary sources.",
+      "Only include real URLs you found via search tools. Prefer primary sources.",
+      "If a publication date is unknown, omit publishedAt.",
       "",
       `Topic: ${options.query}`,
     ].join("\n");
@@ -330,19 +412,15 @@ export class GrokClient implements GrokProvider {
       query: prompt,
     });
 
-    // Prefer Responses + tools (current xAI live search path).
     const payload = await this.requestJson("/responses", body, options.maxRetries ?? 3);
     const content = extractTextFromResponses(payload);
-    const citations = extractCitations(payload);
-    const fallbackPublishedAt =
-      options.fallbackPublishedAt ??
-      (options.search.to_date
-        ? `${options.search.to_date}T23:59:59.000Z`
-        : (options.search.from_date ?? "1970-01-01T00:00:00.000Z"));
+    const citationObjects = extractUrlCitationsFromPayload(payload);
+    const citations = citationObjects.map((item) => item.url);
     return {
       content,
       citations,
-      items: parseSearchItems(content, citations, fallbackPublishedAt),
+      raw: payload,
+      items: parseSearchItems(content, citationObjects, payload),
     };
   }
 
@@ -351,6 +429,10 @@ export class GrokClient implements GrokProvider {
     body: Record<string, unknown>,
     maxRetries: number,
   ): Promise<unknown> {
+    if ("search_parameters" in body) {
+      throw new Error("Refusing to send deprecated search_parameters to the xAI API");
+    }
+
     let attempt = 0;
     let lastError: unknown;
 
@@ -425,10 +507,7 @@ export class MockGrokProvider implements GrokProvider {
       };
     }
 
-    if (
-      blob.includes("rewrite research digests") ||
-      blob.includes("fix instructions:")
-    ) {
+    if (blob.includes("rewrite research digests") || blob.includes("fix instructions:")) {
       const draft = this.buildMockDraft(user);
       return {
         content: JSON.stringify(draft),
@@ -437,10 +516,7 @@ export class MockGrokProvider implements GrokProvider {
       };
     }
 
-    if (
-      blob.includes("rank research themes") ||
-      blob.includes("select up to")
-    ) {
+    if (blob.includes("rank research themes") || blob.includes("select up to")) {
       const topics = this.fixtureItems.slice(0, 3).map((item, index) => ({
         title: item.title,
         rationale: `High relevance from ${item.sourceName}.`,
@@ -463,10 +539,11 @@ export class MockGrokProvider implements GrokProvider {
     };
   }
 
-  async liveSearch(options: LiveSearchOptions): Promise<{
+  async liveSearch(_options: LiveSearchOptions): Promise<{
     content: string;
     items: SourceItem[];
     citations: string[];
+    raw?: unknown;
   }> {
     const items = this.fixtureItems.filter((item) => item.kind === "web" || item.kind === "x");
     return {

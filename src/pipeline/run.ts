@@ -1,10 +1,9 @@
-import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { MOCK_SOURCE_ITEMS } from "../fixtures/mock-sources.js";
 import { renderMarkdown, writeMarkdownDigest } from "../output/markdown.js";
 import { sendTelegramDraft } from "../output/telegram.js";
 import { createGrokProvider } from "../providers/grok.js";
-import { loadPipelineConfig, loadSourcesConfig } from "../util/config.js";
+import { defaultOutputDir, loadPipelineConfig, loadSourcesConfig } from "../util/config.js";
 import { parseSince } from "../util/time.js";
 import { validateDraft } from "../validate/validator.js";
 import { draftDigest } from "./draft.js";
@@ -19,6 +18,7 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
   const window = parseSince(options.since);
   const config = await loadPipelineConfig(options.configPath);
   const sources = await loadSourcesConfig(options.sourcesPath);
+  const warnings: string[] = [];
 
   const provider = createGrokProvider({
     mock,
@@ -27,7 +27,7 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
     fixtureItems: MOCK_SOURCE_ITEMS,
   });
 
-  const items = await gatherSources({
+  const gathered = await gatherSources({
     topic: options.topic,
     window,
     config,
@@ -35,9 +35,15 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
     provider,
     mock,
   });
+  warnings.push(...gathered.warnings);
+  const items = gathered.items;
 
   if (items.length === 0) {
-    throw new Error("No sources gathered for the requested topic and date window.");
+    throw new Error(
+      `No sources gathered for the requested topic and date window.${
+        warnings.length ? ` Warnings: ${warnings.join("; ")}` : ""
+      }`,
+    );
   }
 
   const topics = await selectTopics({
@@ -55,6 +61,10 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
     provider,
   });
 
+  const validationWindow = mock
+    ? { since: new Date("2026-01-01T00:00:00.000Z"), until: new Date("2026-12-31T23:59:59.000Z") }
+    : window;
+
   let review = await reviewDraft({
     draft,
     items,
@@ -66,17 +76,35 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
   let factCheck = validateDraft({
     draft,
     items,
-    window: mock
-      ? { since: new Date("2026-01-01T00:00:00.000Z"), until: new Date("2026-12-31T23:59:59.000Z") }
-      : window,
+    topics,
+    window: validationWindow,
     config,
   });
 
-  let passes = 0;
-  while (
-    passes < config.limits.maxFixPasses &&
-    (!review.passed || !factCheck.passed)
-  ) {
+  const reviewPasses = Math.max(1, config.limits.reviewPasses);
+  let fixPassesUsed = 0;
+
+  for (let reviewPass = 0; reviewPass < reviewPasses; reviewPass += 1) {
+    if (reviewPass > 0) {
+      review = await reviewDraft({
+        draft,
+        items,
+        topics,
+        config,
+        provider,
+      });
+      factCheck = validateDraft({
+        draft,
+        items,
+        topics,
+        window: validationWindow,
+        config,
+      });
+    }
+
+    if (review.passed && factCheck.passed) break;
+    if (fixPassesUsed >= config.limits.maxFixPasses) break;
+
     draft = await fixDraft({
       draft,
       items,
@@ -85,6 +113,8 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
       config,
       provider,
     });
+    fixPassesUsed += 1;
+
     review = await reviewDraft({
       draft,
       items,
@@ -95,12 +125,10 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
     factCheck = validateDraft({
       draft,
       items,
-      window: mock
-        ? { since: new Date("2026-01-01T00:00:00.000Z"), until: new Date("2026-12-31T23:59:59.000Z") }
-        : window,
+      topics,
+      window: validationWindow,
       config,
     });
-    passes += 1;
   }
 
   const result: PipelineResult = {
@@ -112,27 +140,43 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
     review,
     factCheck,
     mock,
+    warnings,
   };
 
-  const outDir =
-    options.outDir ??
-    process.env.DIGEST_OUTPUT_DIR ??
-    path.resolve(process.cwd(), "output");
+  const shouldWrite =
+    options.writeOutput !== false &&
+    (options.format !== "json" || Boolean(options.outDir || process.env.DIGEST_OUTPUT_DIR));
 
-  if (options.format !== "json") {
-    await mkdir(outDir, { recursive: true });
-    await writeMarkdownDigest({
+  if (shouldWrite) {
+    const outDir = options.outDir ?? defaultOutputDir();
+    result.outputPath = await writeMarkdownDigest({
       result,
       outDir,
+      now: new Date(),
     });
   }
 
   if (options.telegram) {
-    await sendTelegramDraft({
-      draftMarkdown: renderMarkdown(result),
-      enabled: true,
-    });
+    if (!factCheck.passed) {
+      warnings.push(
+        "Telegram delivery blocked because factCheck.passed is false after review/fix passes.",
+      );
+      result.warnings = warnings;
+    } else {
+      const telegramResult = await sendTelegramDraft({
+        draftMarkdown: renderMarkdown(result),
+        enabled: true,
+      });
+      if (!telegramResult.sent && telegramResult.reason) {
+        warnings.push(`Telegram delivery skipped: ${telegramResult.reason}`);
+        result.warnings = warnings;
+      }
+    }
   }
 
   return result;
+}
+
+export function resolveCliOutputDir(out?: string): string {
+  return out ?? process.env.DIGEST_OUTPUT_DIR ?? path.resolve(process.cwd(), "output");
 }

@@ -4,22 +4,32 @@ export { selectTopics } from "./pipeline/select.js";
 export { draftDigest } from "./pipeline/draft.js";
 export { reviewDraft } from "./pipeline/review.js";
 export { fixDraft } from "./pipeline/fix.js";
-export { validateDraft, extractUrls } from "./validate/validator.js";
+export {
+  validateDraft,
+  extractUrls,
+  extractCanonicalUrls,
+  buildValidationCorpus,
+} from "./validate/validator.js";
 export {
   GrokClient,
   MockGrokProvider,
   createGrokProvider,
+  buildSearchOptions,
   buildSearchParameters,
   buildChatCompletionsBody,
   buildResponsesBody,
+  searchOptionsToTools,
   searchParametersToTools,
   canonicalizeUrl,
   parseSearchItems,
-  resolvePublishedAt,
+  parsePublishedAt,
+  extractUrlCitationsFromPayload,
 } from "./providers/grok.js";
-export { parseRssOrAtom, fetchRssItems } from "./sources/rss.js";
+export { parseRssOrAtom, fetchRssItems, assertPublicHttpUrl } from "./sources/rss.js";
 export { fetchHnItems, parseHnHits } from "./sources/hn.js";
 export { renderMarkdown, writeMarkdownDigest } from "./output/markdown.js";
-export { sendTelegramDraft } from "./output/telegram.js";
+export { sendTelegramDraft, assertPrivateTelegramChat } from "./output/telegram.js";
 export { parseSince } from "./util/time.js";
+export { defaultOutputDir, isServerlessRuntime } from "./util/config.js";
+export { resolveSafeOutputPath, buildDigestFilename } from "./util/paths.js";
 export type * from "./pipeline/types.js";

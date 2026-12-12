@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import pipelineConfig from "../src/config/pipeline.json";
+import pipelineConfig from "../src/config/pipeline.json" with { type: "json" };
 import { MOCK_SOURCE_ITEMS } from "../src/fixtures/mock-sources.js";
 import { reviewDraft } from "../src/pipeline/review.js";
 import type { DigestDraft, PipelineConfig } from "../src/pipeline/types.js";
@@ -14,7 +14,7 @@ describe("reviewDraft", () => {
         issues: [],
         summary: "ok",
       }),
-      model: "grok-3",
+      model: "grok-4",
     });
     const provider = { chat, liveSearch: vi.fn() } as unknown as GrokProvider;
     const draft: DigestDraft = {

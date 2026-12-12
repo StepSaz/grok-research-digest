@@ -12,6 +12,7 @@ describe("Netlify digest auth", () => {
   it("rejects unauthenticated GET, POST, and spoofed scheduler headers", async () => {
     process.env.DIGEST_WEBHOOK_SECRET = "test-webhook-secret";
     process.env.DIGEST_MOCK = "1";
+    process.env.DIGEST_TELEGRAM = "1";
 
     const getResponse = await backgroundHandler({ httpMethod: "GET", headers: {} });
     const postResponse = await backgroundHandler({
@@ -24,10 +25,12 @@ describe("Netlify digest auth", () => {
     expect(postResponse.statusCode).toBe(401);
   });
 
-  it("runs the mock pipeline only with the bearer secret", async () => {
+  it("runs the mock pipeline only with the bearer secret and defaults output under /tmp", async () => {
     process.env.DIGEST_WEBHOOK_SECRET = "test-webhook-secret";
     process.env.DIGEST_MOCK = "1";
+    process.env.DIGEST_TELEGRAM = "1";
     delete process.env.XAI_API_KEY;
+    delete process.env.DIGEST_OUTPUT_DIR;
 
     const response = await backgroundHandler({
       httpMethod: "POST",
@@ -36,7 +39,10 @@ describe("Netlify digest auth", () => {
     });
 
     expect(response.statusCode).toBe(202);
-    expect(JSON.parse(response.body).ok).toBe(true);
+    const payload = JSON.parse(response.body);
+    expect(payload.ok).toBe(true);
+    expect(payload.note).toMatch(/202/i);
+    expect(process.env.DIGEST_OUTPUT_DIR).toBe("/tmp/grok-research-digest");
   });
 
   it("keeps the scheduled runner closed unless explicitly enabled", async () => {

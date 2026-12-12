@@ -1,10 +1,10 @@
 {
   "models": {
-    "select": "grok-3-mini",
-    "draft": "grok-3",
-    "review": "grok-3",
-    "fix": "grok-3",
-    "search": "grok-3-mini"
+    "select": "grok-4-fast",
+    "draft": "grok-4",
+    "review": "grok-4",
+    "fix": "grok-4",
+    "search": "grok-4-fast"
   },
   "temperature": {
     "select": 0.2,

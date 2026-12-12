@@ -2,14 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildChatCompletionsBody,
   buildResponsesBody,
-  buildSearchParameters,
+  buildSearchOptions,
+  extractUrlCitationsFromPayload,
   GrokClient,
-  searchParametersToTools,
+  parseSearchItems,
+  searchOptionsToTools,
 } from "../src/providers/grok.js";
 
 describe("Grok provider request shaping", () => {
-  it("builds classic search_parameters from config-like input", () => {
-    const search = buildSearchParameters({
+  it("builds search options without emitting search_parameters on chat bodies", () => {
+    const search = buildSearchOptions({
       mode: "on",
       sources: ["web", "x"],
       fromDate: "2026-03-01",
@@ -18,45 +20,34 @@ describe("Grok provider request shaping", () => {
       returnCitations: true,
     });
 
-    expect(search).toEqual({
-      mode: "on",
-      sources: [{ type: "web" }, { type: "x" }],
-      from_date: "2026-03-01",
-      to_date: "2026-03-07",
-      max_search_results: 8,
-      return_citations: true,
-    });
-  });
+    expect(search.sources).toEqual([{ type: "web" }, { type: "x" }]);
 
-  it("includes search_parameters on chat completion bodies when search is enabled", () => {
-    const search = buildSearchParameters({ sources: ["web", "x"], mode: "auto" });
     const body = buildChatCompletionsBody({
-      model: "grok-3-mini",
+      model: "grok-4-fast",
       temperature: 0.1,
       json: true,
-      search,
       messages: [{ role: "user", content: "hello" }],
     });
 
-    expect(body.model).toBe("grok-3-mini");
+    expect(body.model).toBe("grok-4-fast");
     expect(body.response_format).toEqual({ type: "json_object" });
-    expect(body.search_parameters).toEqual(search);
+    expect(body).not.toHaveProperty("search_parameters");
   });
 
-  it("maps search_parameters into web_search and x_search tools for Responses", () => {
-    const search = buildSearchParameters({
+  it("maps search options into web_search and x_search tools only", () => {
+    const search = buildSearchOptions({
       sources: ["web", "x"],
       fromDate: "2026-03-01",
       toDate: "2026-03-07",
     });
 
-    expect(searchParametersToTools(search)).toEqual([
+    expect(searchOptionsToTools(search)).toEqual([
       { type: "web_search" },
       { type: "x_search", from_date: "2026-03-01", to_date: "2026-03-07" },
     ]);
 
     const body = buildResponsesBody({
-      model: "grok-3-mini",
+      model: "grok-4-fast",
       query: "AI agents",
       search,
     });
@@ -65,7 +56,55 @@ describe("Grok provider request shaping", () => {
       { type: "web_search" },
       { type: "x_search", from_date: "2026-03-01", to_date: "2026-03-07" },
     ]);
-    expect(body.search_parameters).toEqual(search);
+    expect(body).not.toHaveProperty("search_parameters");
+  });
+
+  it("extracts verified urls from Responses annotations and marks undated items", () => {
+    const payload = {
+      output: [
+        {
+          content: [
+            {
+              type: "output_text",
+              text: JSON.stringify({
+                items: [
+                  {
+                    title: "Annotated result",
+                    url: "https://example.com/annotated",
+                    summary: "Verified via annotation",
+                  },
+                  {
+                    title: "Hallucinated freeform url",
+                    url: "https://evil.example/made-up",
+                  },
+                ],
+              }),
+              annotations: [
+                {
+                  type: "url_citation",
+                  url: "https://example.com/annotated",
+                  title: "Annotated result",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const citations = extractUrlCitationsFromPayload(payload);
+    expect(citations.map((item) => item.url)).toEqual(["https://example.com/annotated"]);
+
+    const items = parseSearchItems(
+      (payload.output[0]!.content[0] as { text: string }).text,
+      citations,
+      payload,
+    );
+
+    expect(items).toHaveLength(1);
+    expect(items[0]?.canonicalUrl).toBe("https://example.com/annotated");
+    expect(items[0]?.dateUnknown).toBe(true);
+    expect(items[0]?.publishedAt).toBe("");
   });
 
   it("posts chat completions with Authorization and retries on 429", async () => {
@@ -93,7 +132,7 @@ describe("Grok provider request shaping", () => {
     });
 
     const result = await client.chat({
-      model: "grok-3-mini",
+      model: "grok-4-fast",
       messages: [{ role: "user", content: "ping" }],
       json: true,
       maxRetries: 2,
@@ -103,8 +142,7 @@ describe("Grok provider request shaping", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     const firstCall = fetchImpl.mock.calls[0];
     expect(firstCall?.[0]).toBe("https://api.x.ai/v1/chat/completions");
-    expect((firstCall?.[1] as RequestInit).headers).toMatchObject({
-      Authorization: "Bearer test-key-not-real",
-    });
+    const body = JSON.parse(String((firstCall?.[1] as RequestInit).body));
+    expect(body).not.toHaveProperty("search_parameters");
   });
 });

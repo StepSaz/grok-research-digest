@@ -8,13 +8,13 @@ Creators and researchers often need a repeatable way to turn noisy feeds into a 
 
 ## Features
 
-- **Native xAI Grok client** — OpenAI-compatible Chat Completions + Responses tooling for live web/X search
-- **Gather** — RSS/Atom, Hacker News Algolia, and Grok live search into one deduplicated pool
+- **Native xAI Grok client** — OpenAI-compatible Chat Completions + Responses `web_search` / `x_search` tools (no deprecated `search_parameters`)
+- **Gather** — RSS/Atom, Hacker News Algolia, and Grok live search into one deduplicated pool (`Promise.allSettled`)
 - **Select → Draft → Review → Validate → Fix** — multi-step pipeline with JSON configs and env overrides
-- **Deterministic URL fact-check** — blocks invented / hallucinated links
+- **Deterministic URL fact-check** — blocks invented / hallucinated links across the full draft corpus
 - **`--mock` mode** — run the full pipeline offline with fixtures (no API key)
-- **Optional Telegram draft helper** — private review chat only; never channel auto-publish
-- **Optional Netlify Background Function** — webhook (Bearer secret) or scheduled cron
+- **Optional Telegram draft helper** — private review chat only; blocked when fact-check fails
+- **Optional Netlify Background Function** — Bearer-authenticated webhook (immediate `202`) or scheduled cron
 
 ## Pipeline
 
@@ -39,15 +39,15 @@ cp .env.example .env
 
 ### 2. Configure environment
 
-See [`.env.example`](.env.example):
+See [`.env.example`](.env.example). The CLI loads `.env` from the current working directory automatically when present (without overriding variables already in the environment).
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `XAI_API_KEY` | for live runs | xAI API key |
 | `XAI_BASE_URL` | no | Default `https://api.x.ai/v1` |
 | `TELEGRAM_BOT_TOKEN` | no | Optional private draft delivery |
-| `TELEGRAM_CHAT_ID` | no | Private review chat id (never a public channel publish flow) |
-| `DIGEST_OUTPUT_DIR` | no | Markdown output directory (default `./output`) |
+| `TELEGRAM_CHAT_ID` | no | Private review chat id (channels are rejected) |
+| `DIGEST_OUTPUT_DIR` | no | Markdown output directory (default `./output`; `/tmp/...` on serverless) |
 
 ### 3. Run offline (no API key)
 
@@ -60,6 +60,7 @@ npm run dev -- --topic "AI agents" --since 7d --mock
 ### 4. Run live
 
 ```bash
+# after editing .env, or:
 export XAI_API_KEY=your_xai_api_key_here
 npx grok-research-digest --topic "AI agents" --since 7d
 ```
@@ -74,15 +75,17 @@ npx grok-research-digest --topic "AI agents" --since 7d
 --sources <path>     Sources JSON override
 --format markdown|json
 --mock               Offline fixture mode
---telegram           Send draft to private Telegram review chat
+--telegram           Send draft to private Telegram review chat (only if fact-check passed)
 ```
+
+`--format json` prints JSON to stdout and writes Markdown only when `--out` or `DIGEST_OUTPUT_DIR` is set.
 
 ## Configuration
 
-- [`src/config/pipeline.json`](src/config/pipeline.json) — per-step models (`grok-3-mini` / `grok-3`), temperatures, limits, review/fix passes
-- [`src/config/sources.json`](src/config/sources.json) — example RSS/Atom feeds and HN queries (HN, Simon Willison, OpenAI / Anthropic / xAI blogs)
+- [`src/config/pipeline.json`](src/config/pipeline.json) — per-step models (defaults: `grok-4-fast` / `grok-4`), temperatures, limits, `reviewPasses` / `maxFixPasses`
+- [`src/config/sources.json`](src/config/sources.json) — example RSS/Atom feeds and HN queries
 
-Env overrides include `GROK_MODEL_SELECT`, `GROK_MODEL_DRAFT`, `GROK_MODEL_REVIEW`, `GROK_MODEL_FIX`, `GROK_MODEL_SEARCH`, `DIGEST_MAX_TOPICS`, `DIGEST_MAX_ITEMS`.
+Env overrides include `GROK_MODEL_*`, `DIGEST_MAX_TOPICS`, `DIGEST_MAX_ITEMS`, `DIGEST_REVIEW_PASSES`, `DIGEST_MAX_FIX_PASSES`.
 
 ## Scripts
 
@@ -97,8 +100,9 @@ npm run lint
 
 1. Connect this repo to Netlify.
 2. Build command: `npm run build` (see `netlify.toml`).
-3. Set `XAI_API_KEY` and `DIGEST_WEBHOOK_SECRET` in Netlify env vars.
-4. Invoke `/.netlify/functions/digest-background` with `Authorization: Bearer <DIGEST_WEBHOOK_SECRET>`. Optional cron uses the separate `digest-scheduled` function.
+3. Set `XAI_API_KEY` and `DIGEST_WEBHOOK_SECRET`.
+4. Invoke `/.netlify/functions/digest-background` with `Authorization: Bearer <DIGEST_WEBHOOK_SECRET>`.
+5. Expect an immediate **`202 Accepted`** — background functions do not return synchronous result JSON to the caller.
 
 Details: [`docs/deploy-netlify.md`](docs/deploy-netlify.md).
 
@@ -109,7 +113,7 @@ See [`docs/architecture.md`](docs/architecture.md) and a sample artifact in [`ex
 ## Safety / human-in-the-loop
 
 - Output is **draft-only**.
-- Telegram helper sends to a **private review chat** only when explicitly enabled.
+- Telegram helper verifies a private chat and never sends when fact-check fails.
 - The URL validator rejects any link not present in the gathered source pool.
 - This repository contains **no personal emails, Telegram IDs, channel names, API keys, or private domains**.
 

@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
+import pipelineConfig from "../src/config/pipeline.json" with { type: "json" };
 import { MOCK_SOURCE_ITEMS } from "../src/fixtures/mock-sources.js";
 import type { DigestDraft, PipelineConfig } from "../src/pipeline/types.js";
-import { extractUrls, validateDraft } from "../src/validate/validator.js";
-import pipelineConfig from "../src/config/pipeline.json";
+import {
+  extractCanonicalUrls,
+  extractUrls,
+  validateDraft,
+} from "../src/validate/validator.js";
 
 const config = pipelineConfig as PipelineConfig;
 
-function draftWith(body: string, citations: string[]): DigestDraft {
+function draftWith(body: string, citations: string[], title = "Test digest"): DigestDraft {
   return {
-    title: "Test digest",
+    title,
     summary: "Summary",
     body,
     sections: [],
@@ -24,10 +28,15 @@ describe("validateDraft", () => {
     until: new Date("2026-12-31T23:59:59.000Z"),
   };
 
-  it("extracts urls from markdown", () => {
+  it("extracts and deduplicates canonical urls", () => {
     expect(
-      extractUrls("See https://example.com/a and [x](https://example.com/b)."),
-    ).toEqual(["https://example.com/a", "https://example.com/b"]);
+      extractUrls("See https://example.com/a/ and [x](https://example.com/a?utm_source=x)."),
+    ).toHaveLength(2);
+    expect(
+      extractCanonicalUrls(
+        "See https://example.com/a/ and [x](https://example.com/a?utm_source=x).",
+      ),
+    ).toEqual(["https://example.com/a"]);
   });
 
   it("passes when all URLs exist in the source pool", () => {
@@ -47,13 +56,14 @@ describe("validateDraft", () => {
     expect(report.linkCount).toBeGreaterThanOrEqual(2);
   });
 
-  it("rejects fabricated / hallucinated URLs", () => {
+  it("rejects fabricated / hallucinated URLs including title fields", () => {
     const real = MOCK_SOURCE_ITEMS[0]!.canonicalUrl;
     const fake = "https://totally-made-up.example/hallucinated-paper";
     const report = validateDraft({
       draft: draftWith(
         `Claim backed by a fake link ([nope](${fake})) and a real one ([ok](${real})).\n\n${"y".repeat(220)}`,
         [real, fake],
+        `Digest with ${fake}`,
       ),
       items: MOCK_SOURCE_ITEMS,
       window,
@@ -63,5 +73,28 @@ describe("validateDraft", () => {
     expect(report.passed).toBe(false);
     expect(report.rejectedUrls).toContain(fake);
     expect(report.issues.some((issue) => issue.code.startsWith("hallucinated"))).toBe(true);
+  });
+
+  it("warns on undated sources without failing", () => {
+    const urls = MOCK_SOURCE_ITEMS.slice(0, 2).map((item) => item.canonicalUrl);
+    const report = validateDraft({
+      draft: draftWith(
+        `## Notes\n\n- one ([s](${urls[0]}))\n- two ([s](${urls[1]}))\n\n${"z".repeat(220)}`,
+        urls,
+      ),
+      items: [
+        ...MOCK_SOURCE_ITEMS.slice(0, 2),
+        {
+          ...MOCK_SOURCE_ITEMS[2]!,
+          publishedAt: "",
+          dateUnknown: true,
+        },
+      ],
+      window,
+      config,
+    });
+
+    expect(report.passed).toBe(true);
+    expect(report.issues.some((issue) => issue.code === "date_unknown")).toBe(true);
   });
 });

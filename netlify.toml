@@ -6,6 +6,8 @@
 [functions]
   node_bundler = "esbuild"
   directory = "netlify/functions"
+  # Bundle default JSON configs with the function packages.
+  included_files = ["src/config/*.json"]
 
 # Scheduled functions are not publicly invokable once a schedule is set.
 # Enable only together with DIGEST_SCHEDULE_ENABLED=1.

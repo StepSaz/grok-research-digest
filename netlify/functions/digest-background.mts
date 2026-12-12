@@ -1,8 +1,11 @@
 /**
- * Optional Netlify Background Function entrypoint.
+ * Optional Netlify Background Function entrypoint (`*-background`).
  *
  * Public HTTP invocations always require `Authorization: Bearer <DIGEST_WEBHOOK_SECRET>`.
- * Request method and caller-supplied headers are not treated as proof of a scheduler run.
+ *
+ * Netlify returns HTTP 202 Accepted to the caller immediately for background
+ * functions. The handler return body is not delivered to the HTTP client; check
+ * function logs / `/tmp` artifacts for results.
  *
  * Always produces draft-only output. Never auto-publishes.
  */
@@ -81,6 +84,10 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
     process.env.DIGEST_MOCK === "1" ||
     !process.env.XAI_API_KEY;
 
+  // Serverless filesystem is ephemeral; default under /tmp unless overridden.
+  process.env.DIGEST_SERVERLESS ??= "1";
+  process.env.DIGEST_OUTPUT_DIR ??= "/tmp/grok-research-digest";
+
   try {
     const result = await runPipeline({
       topic,
@@ -88,17 +95,24 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
       mock,
       format: "markdown",
       outDir: process.env.DIGEST_OUTPUT_DIR,
+      // Only deliver when explicitly enabled AND validation passed (enforced in runPipeline).
       telegram: process.env.DIGEST_TELEGRAM === "1",
     });
 
+    // Note: for Netlify Background Functions the platform already returned 202 to
+    // the caller. This payload is mainly for logs / local non-background invokes.
     return json(202, {
       ok: true,
+      accepted: true,
       topic: result.topic,
       mock: result.mock,
       title: result.draft.title,
       factCheckPassed: result.factCheck.passed,
       reviewPassed: result.review.passed,
-      note: "Draft only. No content was auto-published.",
+      outputPath: result.outputPath,
+      warnings: result.warnings,
+      note:
+        "Draft only. Background functions acknowledge with 202 immediately; this metadata is not the HTTP response body in production.",
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

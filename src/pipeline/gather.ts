@@ -1,6 +1,6 @@
 import { MOCK_SOURCE_ITEMS } from "../fixtures/mock-sources.js";
 import {
-  buildSearchParameters,
+  buildSearchOptions,
   canonicalizeUrl,
   type GrokProvider,
 } from "../providers/grok.js";
@@ -22,6 +22,11 @@ export interface GatherOptions {
   provider: GrokProvider;
   mock?: boolean;
   fetchImpl?: typeof fetch;
+}
+
+export interface GatherResult {
+  items: SourceItem[];
+  warnings: string[];
 }
 
 export function dedupeSourceItems(items: SourceItem[]): SourceItem[] {
@@ -48,22 +53,41 @@ export function dedupeSourceItems(items: SourceItem[]): SourceItem[] {
     }
   }
 
-  return [...byUrl.values()].sort(
-    (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime(),
-  );
+  return [...byUrl.values()].sort((a, b) => {
+    if (a.dateUnknown && !b.dateUnknown) return 1;
+    if (!a.dateUnknown && b.dateUnknown) return -1;
+    const aTime = a.publishedAt ? new Date(a.publishedAt).getTime() : 0;
+    const bTime = b.publishedAt ? new Date(b.publishedAt).getTime() : 0;
+    return bTime - aTime;
+  });
 }
 
-export async function gatherSources(options: GatherOptions): Promise<SourceItem[]> {
+function settledItems(
+  label: string,
+  result: PromiseSettledResult<SourceItem[]>,
+  warnings: string[],
+): SourceItem[] {
+  if (result.status === "fulfilled") return result.value;
+  const message = result.reason instanceof Error ? result.reason.message : String(result.reason);
+  warnings.push(`${label} failed: ${message}`);
+  return [];
+}
+
+export async function gatherSources(options: GatherOptions): Promise<GatherResult> {
   if (options.mock) {
     const filtered = MOCK_SOURCE_ITEMS.filter((item) => {
+      if (item.dateUnknown) return true;
       const published = new Date(item.publishedAt);
-      // In mock mode, ignore the live clock so fixtures remain stable in CI.
       return published >= new Date("2026-01-01T00:00:00.000Z");
     });
-    return dedupeSourceItems(filtered).slice(0, options.config.limits.maxGatherItems);
+    return {
+      items: dedupeSourceItems(filtered).slice(0, options.config.limits.maxGatherItems),
+      warnings: [],
+    };
   }
 
-  const [rssItems, hnItems, liveItems] = await Promise.all([
+  const warnings: string[] = [];
+  const settled = await Promise.allSettled([
     fetchRssItems({
       feeds: options.sources.rss,
       window: options.window,
@@ -79,16 +103,23 @@ export async function gatherSources(options: GatherOptions): Promise<SourceItem[
     gatherLiveSearch(options),
   ]);
 
-  return dedupeSourceItems([...rssItems, ...hnItems, ...liveItems]).slice(
-    0,
-    options.config.limits.maxGatherItems,
-  );
+  const rssItems = settledItems("RSS", settled[0]!, warnings);
+  const hnItems = settledItems("Hacker News", settled[1]!, warnings);
+  const liveItems = settledItems("Grok live search", settled[2]!, warnings);
+
+  return {
+    items: dedupeSourceItems([...rssItems, ...hnItems, ...liveItems]).slice(
+      0,
+      options.config.limits.maxGatherItems,
+    ),
+    warnings,
+  };
 }
 
 async function gatherLiveSearch(options: GatherOptions): Promise<SourceItem[]> {
   if (options.config.search.mode === "off") return [];
 
-  const search = buildSearchParameters({
+  const search = buildSearchOptions({
     mode: options.config.search.mode,
     sources: options.config.search.sources,
     fromDate: toDateString(options.window.since),
@@ -102,12 +133,12 @@ async function gatherLiveSearch(options: GatherOptions): Promise<SourceItem[]> {
     query: options.topic,
     search,
     temperature: options.config.temperature.search,
-    fallbackPublishedAt: options.window.until.toISOString(),
   });
 
   return result.items.filter((item) => {
+    if (item.dateUnknown || !item.publishedAt) return true;
     const published = new Date(item.publishedAt);
-    if (Number.isNaN(published.getTime())) return false;
+    if (Number.isNaN(published.getTime())) return true;
     return published >= options.window.since && published <= options.window.until;
   });
 }

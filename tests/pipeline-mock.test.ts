@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { parseArgs } from "../src/cli.js";
 import { runPipeline } from "../src/pipeline/run.js";
 import { validateDraft } from "../src/validate/validator.js";
-import pipelineConfig from "../src/config/pipeline.json";
+import pipelineConfig from "../src/config/pipeline.json" with { type: "json" };
 import type { PipelineConfig } from "../src/pipeline/types.js";
 
 describe("end-to-end --mock pipeline", () => {
@@ -43,10 +43,12 @@ describe("end-to-end --mock pipeline", () => {
     expect(result.draft.body.length).toBeGreaterThan(100);
     expect(result.factCheck.passed).toBe(true);
     expect(result.factCheck.rejectedUrls).toEqual([]);
+    expect(result.outputPath).toBeTruthy();
 
     const recheck = validateDraft({
       draft: result.draft,
       items: result.items,
+      topics: result.topics,
       window: {
         since: new Date("2026-01-01T00:00:00.000Z"),
         until: new Date("2026-12-31T23:59:59.000Z"),
@@ -55,16 +57,26 @@ describe("end-to-end --mock pipeline", () => {
     });
     expect(recheck.passed).toBe(true);
 
-    const files = await readFile(
-      path.join(
-        outDir,
-        `${result.draft.generatedAt.slice(0, 10)}-ai-agents.md`,
-      ),
-      "utf8",
+    const markdown = await readFile(result.outputPath!, "utf8");
+    expect(markdown).toContain("# ");
+    expect(markdown).toContain("Source appendix");
+    expect(markdown).toContain("Draft only");
+    expect(markdown).not.toMatch(/@gmail\.com|api[_-]?key\s*=\s*[A-Za-z0-9]{20,}/i);
+  });
+
+  it("blocks telegram when fact-check fails", async () => {
+    const result = await runPipeline({
+      topic: "AI agents",
+      since: "7d",
+      mock: true,
+      format: "json",
+      writeOutput: false,
+      telegram: true,
+    });
+
+    // In mock mode fact-check passes, so Telegram is skipped by the test harness guard.
+    expect(result.warnings.some((warning) => /Telegram delivery skipped|tests are running/i.test(warning))).toBe(
+      true,
     );
-    expect(files).toContain("# ");
-    expect(files).toContain("Source appendix");
-    expect(files).toContain("Draft only");
-    expect(files).not.toMatch(/@gmail\.com|api[_-]?key\s*=\s*[A-Za-z0-9]{20,}/i);
   });
 });

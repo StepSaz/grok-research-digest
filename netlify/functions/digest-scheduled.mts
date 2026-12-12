@@ -2,8 +2,7 @@
  * Optional scheduled digest runner.
  *
  * Netlify scheduled functions are not publicly invokable by URL once a schedule
- * is configured. This handler still fails closed unless DIGEST_SCHEDULE_ENABLED=1,
- * so an accidental unscheduled deploy cannot be triggered by a forged next_run body.
+ * is configured. This handler still fails closed unless DIGEST_SCHEDULE_ENABLED=1.
  *
  * Always produces draft-only output. Never auto-publishes.
  */
@@ -49,7 +48,8 @@ function isScheduledPayload(body: Record<string, unknown>): boolean {
 export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
   if (process.env.DIGEST_SCHEDULE_ENABLED !== "1") {
     return json(401, {
-      error: "Scheduled digest is disabled. Set DIGEST_SCHEDULE_ENABLED=1 after enabling a Netlify schedule.",
+      error:
+        "Scheduled digest is disabled. Set DIGEST_SCHEDULE_ENABLED=1 after enabling a Netlify schedule.",
     });
   }
 
@@ -57,6 +57,9 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
   if (!isScheduledPayload(body)) {
     return json(400, { error: "Scheduled invocation requires a next_run timestamp" });
   }
+
+  process.env.DIGEST_SERVERLESS ??= "1";
+  process.env.DIGEST_OUTPUT_DIR ??= "/tmp/grok-research-digest";
 
   const topic = process.env.DIGEST_TOPIC || "AI agents";
   const since = process.env.DIGEST_SINCE || "7d";
@@ -79,6 +82,8 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
       title: result.draft.title,
       factCheckPassed: result.factCheck.passed,
       reviewPassed: result.review.passed,
+      outputPath: result.outputPath,
+      warnings: result.warnings,
       note: "Draft only. No content was auto-published.",
     });
   } catch (error) {

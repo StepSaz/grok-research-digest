@@ -6,6 +6,8 @@ export interface SourceItem {
   url: string;
   canonicalUrl: string;
   publishedAt: string;
+  /** True when the source had no reliable publication date. */
+  dateUnknown?: boolean;
   summary?: string;
   sourceName: string;
   kind: SourceKind;
@@ -132,6 +134,8 @@ export interface PipelineResult {
   review: ReviewFeedback;
   factCheck: FactCheckReport;
   mock: boolean;
+  warnings: string[];
+  outputPath?: string;
 }
 
 export interface RunOptions {
@@ -143,4 +147,6 @@ export interface RunOptions {
   mock?: boolean;
   format?: "markdown" | "json";
   telegram?: boolean;
+  /** When false, skip writing Markdown to disk. */
+  writeOutput?: boolean;
 }

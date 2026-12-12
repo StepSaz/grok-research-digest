@@ -1,8 +1,10 @@
 #!/usr/bin/env node
+import { realpathSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runPipeline } from "./pipeline/run.js";
-import { renderMarkdown, writeMarkdownDigest } from "./output/markdown.js";
+import { renderMarkdown } from "./output/markdown.js";
 
 export interface CliArgs {
   topic: string;
@@ -106,8 +108,33 @@ Options:
   console.log(help);
 }
 
-async function main(): Promise<void> {
-  const args = parseArgs(process.argv.slice(2));
+export async function loadDotEnv(filePath = path.resolve(process.cwd(), ".env")): Promise<void> {
+  try {
+    const raw = await readFile(filePath, "utf8");
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const match = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed);
+      if (!match) continue;
+      const key = match[1]!;
+      if (process.env[key] !== undefined) continue;
+      let value = match[2]!;
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1);
+      }
+      process.env[key] = value;
+    }
+  } catch {
+    // .env is optional.
+  }
+}
+
+export async function main(argv = process.argv.slice(2)): Promise<void> {
+  await loadDotEnv();
+  const args = parseArgs(argv);
   if (args.help) {
     printHelp();
     return;
@@ -115,7 +142,7 @@ async function main(): Promise<void> {
 
   if (!args.mock && !process.env.XAI_API_KEY) {
     throw new Error(
-      "XAI_API_KEY is required for live runs. Use --mock for offline demo mode, or set XAI_API_KEY in your environment.",
+      "XAI_API_KEY is required for live runs. Use --mock for offline demo mode, or set XAI_API_KEY in your environment / .env file.",
     );
   }
 
@@ -128,12 +155,11 @@ async function main(): Promise<void> {
     mock: args.mock,
     format: args.format,
     telegram: args.telegram,
+    // JSON mode writes Markdown only when an explicit output dir is configured.
+    writeOutput: args.format === "markdown" ? true : Boolean(args.out || process.env.DIGEST_OUTPUT_DIR),
   });
 
   if (args.format === "json") {
-    const outDir = args.out ?? process.env.DIGEST_OUTPUT_DIR ?? path.resolve("output");
-    // Still persist Markdown for convenience unless the caller only wants stdout JSON.
-    await writeMarkdownDigest({ result, outDir });
     console.log(JSON.stringify(result, null, 2));
     return;
   }
@@ -141,13 +167,21 @@ async function main(): Promise<void> {
   console.log(renderMarkdown(result));
 }
 
-function isCliEntrypoint(): boolean {
-  const entry = process.argv[1];
-  if (!entry) return false;
+export function isCliEntrypoint(
+  argv1 = process.argv[1],
+  metaUrl = import.meta.url,
+): boolean {
+  if (!argv1) return false;
   try {
-    return import.meta.url === pathToFileURL(path.resolve(entry)).href;
+    const resolvedEntry = realpathSync(path.resolve(argv1));
+    const self = realpathSync(fileURLToPath(metaUrl));
+    return resolvedEntry === self;
   } catch {
-    return /(?:^|[/\\])cli\.[tj]s$/.test(entry);
+    try {
+      return metaUrl === pathToFileURL(path.resolve(argv1)).href;
+    } catch {
+      return /(?:^|[/\\])cli\.[tj]s$/.test(argv1);
+    }
   }
 }
 
@@ -158,5 +192,3 @@ if (isCliEntrypoint()) {
     process.exitCode = 1;
   });
 }
-
-export { main };
