@@ -1,0 +1,50 @@
+{
+  "name": "grok-research-digest",
+  "version": "0.1.0",
+  "description": "Open-source multi-step AI research and content draft pipeline powered by the xAI Grok API",
+  "type": "module",
+  "license": "MIT",
+  "author": "StepSaz",
+  "bin": {
+    "grok-research-digest": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "src/config",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && mkdir -p dist/config && cp src/config/*.json dist/config/",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/cli.js",
+    "dev": "tsx src/cli.ts"
+  },
+  "keywords": [
+    "xai",
+    "grok",
+    "research",
+    "digest",
+    "rss",
+    "hacker-news",
+    "cli"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/StepSaz/grok-research-digest.git"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
