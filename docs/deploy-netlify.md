@@ -20,7 +20,7 @@ This project can run on a laptop via the CLI. Netlify is optional for scheduled 
 | `DIGEST_SINCE` | no | Default window (e.g. `7d`) |
 | `DIGEST_MOCK` | no | Set to `1` to force mock mode |
 | `DIGEST_TELEGRAM` | no | Set to `1` to send a private draft via Telegram **only if fact-check passed** |
-| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | only if Telegram enabled | Private review chat only; channels are rejected |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | only if Telegram enabled | Private review chat only; channels and groups are rejected |
 
 ## Build settings
 

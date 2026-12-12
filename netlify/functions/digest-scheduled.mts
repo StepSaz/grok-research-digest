@@ -1,5 +1,5 @@
 /**
- * Optional scheduled digest runner.
+ * Optional scheduled digest runner (Netlify Functions v2).
  *
  * Netlify scheduled functions are not publicly invokable by URL once a schedule
  * is configured. This handler still fails closed unless DIGEST_SCHEDULE_ENABLED=1.
@@ -9,32 +9,20 @@
 
 import { runPipeline } from "../../src/pipeline/run.js";
 
-type NetlifyEvent = {
-  body?: string | null;
-  isBase64Encoded?: boolean;
-};
+type NetlifyContext = Record<string, unknown>;
 
-type NetlifyResponse = {
-  statusCode: number;
-  headers?: Record<string, string>;
-  body: string;
-};
-
-function json(statusCode: number, payload: unknown): NetlifyResponse {
-  return {
-    statusCode,
+function jsonResponse(status: number, payload: unknown): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  };
+  });
 }
 
-function parseBody(event: NetlifyEvent): Record<string, unknown> {
-  if (!event.body) return {};
-  const raw = event.isBase64Encoded
-    ? Buffer.from(event.body, "base64").toString("utf8")
-    : event.body;
+async function parseBody(req: Request): Promise<Record<string, unknown>> {
+  const text = await req.text();
+  if (!text) return {};
   try {
-    return JSON.parse(raw) as Record<string, unknown>;
+    return JSON.parse(text) as Record<string, unknown>;
   } catch {
     return {};
   }
@@ -45,17 +33,20 @@ function isScheduledPayload(body: Record<string, unknown>): boolean {
   return !Number.isNaN(Date.parse(body.next_run));
 }
 
-export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
+export default async function digestScheduled(
+  req: Request,
+  _context?: NetlifyContext,
+): Promise<Response> {
   if (process.env.DIGEST_SCHEDULE_ENABLED !== "1") {
-    return json(401, {
+    return jsonResponse(401, {
       error:
         "Scheduled digest is disabled. Set DIGEST_SCHEDULE_ENABLED=1 after enabling a Netlify schedule.",
     });
   }
 
-  const body = parseBody(event);
+  const body = await parseBody(req);
   if (!isScheduledPayload(body)) {
-    return json(400, { error: "Scheduled invocation requires a next_run timestamp" });
+    return jsonResponse(400, { error: "Scheduled invocation requires a next_run timestamp" });
   }
 
   process.env.DIGEST_SERVERLESS ??= "1";
@@ -75,7 +66,7 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
       telegram: process.env.DIGEST_TELEGRAM === "1",
     });
 
-    return json(200, {
+    return jsonResponse(200, {
       ok: true,
       topic: result.topic,
       mock: result.mock,
@@ -87,9 +78,7 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
       note: "Draft only. No content was auto-published.",
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return json(500, { ok: false, error: message });
+    console.error("digest-scheduled failed", error);
+    throw error;
   }
 }
-
-export default { handler };

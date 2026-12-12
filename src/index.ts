@@ -9,6 +9,7 @@ export {
   extractUrls,
   extractCanonicalUrls,
   buildValidationCorpus,
+  buildDraftBodyCorpus,
 } from "./validate/validator.js";
 export {
   GrokClient,
@@ -25,11 +26,21 @@ export {
   parsePublishedAt,
   extractUrlCitationsFromPayload,
 } from "./providers/grok.js";
-export { parseRssOrAtom, fetchRssItems, assertPublicHttpUrl } from "./sources/rss.js";
+export {
+  parseRssOrAtom,
+  fetchRssItems,
+  assertPublicHttpUrl,
+  assertResolvedPublicHttpUrl,
+  isBlockedIpAddress,
+} from "./sources/rss.js";
 export { fetchHnItems, parseHnHits } from "./sources/hn.js";
 export { renderMarkdown, writeMarkdownDigest } from "./output/markdown.js";
-export { sendTelegramDraft, assertPrivateTelegramChat } from "./output/telegram.js";
-export { parseSince } from "./util/time.js";
+export {
+  sendTelegramDraft,
+  assertPrivateTelegramChat,
+  deliverTelegramIfAllowed,
+} from "./output/telegram.js";
+export { parseSince, exclusiveToDateString } from "./util/time.js";
 export { defaultOutputDir, isServerlessRuntime } from "./util/config.js";
 export { resolveSafeOutputPath, buildDigestFilename } from "./util/paths.js";
 export type * from "./pipeline/types.js";

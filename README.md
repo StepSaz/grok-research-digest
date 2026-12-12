@@ -46,7 +46,7 @@ See [`.env.example`](.env.example). The CLI loads `.env` from the current workin
 | `XAI_API_KEY` | for live runs | xAI API key |
 | `XAI_BASE_URL` | no | Default `https://api.x.ai/v1` |
 | `TELEGRAM_BOT_TOKEN` | no | Optional private draft delivery |
-| `TELEGRAM_CHAT_ID` | no | Private review chat id (channels are rejected) |
+| `TELEGRAM_CHAT_ID` | no | Private review chat id only (`getChat` type must be `private`; channels/groups are rejected) |
 | `DIGEST_OUTPUT_DIR` | no | Markdown output directory (default `./output`; `/tmp/...` on serverless) |
 
 ### 3. Run offline (no API key)
@@ -113,7 +113,7 @@ See [`docs/architecture.md`](docs/architecture.md) and a sample artifact in [`ex
 ## Safety / human-in-the-loop
 
 - Output is **draft-only**.
-- Telegram helper verifies a private chat and never sends when fact-check fails.
+- Telegram helper verifies a **private** chat only (channels and groups are rejected) and never sends when fact-check fails.
 - The URL validator rejects any link not present in the gathered source pool.
 - This repository contains **no personal emails, Telegram IDs, channel names, API keys, or private domains**.
 

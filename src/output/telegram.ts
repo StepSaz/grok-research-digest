@@ -2,9 +2,11 @@
  * Optional draft delivery helper.
  *
  * IMPORTANT: This only sends a draft to a private review chat via the Telegram
- * Bot API when explicitly enabled. It never publishes to channels or performs
- * any auto-publishing workflow.
+ * Bot API when explicitly enabled. It never publishes to channels/groups or
+ * performs any auto-publishing workflow.
  */
+
+import type { FactCheckReport } from "../pipeline/types.js";
 
 export interface TelegramDraftOptions {
   draftMarkdown: string;
@@ -12,7 +14,6 @@ export interface TelegramDraftOptions {
   botToken?: string;
   chatId?: string;
   fetchImpl?: typeof fetch;
-  allowGroups?: boolean;
 }
 
 export interface TelegramSendResult {
@@ -35,7 +36,6 @@ export async function assertPrivateTelegramChat(options: {
   botToken: string;
   chatId: string;
   fetchImpl?: typeof fetch;
-  allowGroups?: boolean;
 }): Promise<void> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const response = await fetchImpl(
@@ -58,27 +58,9 @@ export async function assertPrivateTelegramChat(options: {
   };
 
   const chatType = payload.result?.type;
-  if (chatType === "channel") {
-    throw new Error(
-      "Refusing to send digest draft to a Telegram channel. Configure a private review chat instead.",
-    );
-  }
-
-  const allowGroups =
-    options.allowGroups ?? process.env.TELEGRAM_ALLOW_GROUPS === "1";
-
-  if (chatType === "group" || chatType === "supergroup") {
-    if (!allowGroups) {
-      throw new Error(
-        "Refusing to send digest draft to a Telegram group/supergroup without TELEGRAM_ALLOW_GROUPS=1.",
-      );
-    }
-    return;
-  }
-
   if (chatType !== "private") {
     throw new Error(
-      `Refusing Telegram delivery to unsupported chat type: ${chatType ?? "unknown"}`,
+      `Refusing Telegram delivery to non-private chat type: ${chatType ?? "unknown"}. Configure a private review chat only.`,
     );
   }
 }
@@ -111,7 +93,6 @@ export async function sendTelegramDraft(
     botToken,
     chatId,
     fetchImpl,
-    allowGroups: options.allowGroups,
   });
 
   const text = [
@@ -143,4 +124,40 @@ export async function sendTelegramDraft(
     sent: true,
     messageId: payload.result?.message_id,
   };
+}
+
+export async function deliverTelegramIfAllowed(options: {
+  factCheck: FactCheckReport;
+  draftMarkdown: string;
+  enabled: boolean;
+  send?: typeof sendTelegramDraft;
+}): Promise<{ sent: boolean; warning?: string }> {
+  if (!options.enabled) {
+    return { sent: false };
+  }
+
+  if (!options.factCheck.passed) {
+    return {
+      sent: false,
+      warning:
+        "Telegram delivery blocked because factCheck.passed is false after review/fix passes.",
+    };
+  }
+
+  const send = options.send ?? sendTelegramDraft;
+  const result = await send({
+    draftMarkdown: options.draftMarkdown,
+    enabled: true,
+  });
+
+  if (!result.sent) {
+    return {
+      sent: false,
+      warning: result.reason
+        ? `Telegram delivery skipped: ${result.reason}`
+        : "Telegram delivery skipped",
+    };
+  }
+
+  return { sent: true };
 }

@@ -1,7 +1,12 @@
 import path from "node:path";
 import { MOCK_SOURCE_ITEMS } from "../fixtures/mock-sources.js";
 import { renderMarkdown, writeMarkdownDigest } from "../output/markdown.js";
-import { sendTelegramDraft } from "../output/telegram.js";
+import {
+  deliverTelegramIfAllowed,
+  sendTelegramDraft,
+  type TelegramDraftOptions,
+  type TelegramSendResult,
+} from "../output/telegram.js";
 import { createGrokProvider } from "../providers/grok.js";
 import { defaultOutputDir, loadPipelineConfig, loadSourcesConfig } from "../util/config.js";
 import { parseSince } from "../util/time.js";
@@ -11,7 +16,11 @@ import { fixDraft } from "./fix.js";
 import { gatherSources } from "./gather.js";
 import { reviewDraft } from "./review.js";
 import { selectTopics } from "./select.js";
-import type { PipelineResult, RunOptions } from "./types.js";
+import type { FactCheckReport, PipelineResult, RunOptions } from "./types.js";
+
+export type TelegramSender = (
+  options: TelegramDraftOptions,
+) => Promise<TelegramSendResult>;
 
 export async function runPipeline(options: RunOptions): Promise<PipelineResult> {
   const mock = Boolean(options.mock);
@@ -20,12 +29,14 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
   const sources = await loadSourcesConfig(options.sourcesPath);
   const warnings: string[] = [];
 
-  const provider = createGrokProvider({
-    mock,
-    apiKey: process.env.XAI_API_KEY,
-    baseUrl: process.env.XAI_BASE_URL,
-    fixtureItems: MOCK_SOURCE_ITEMS,
-  });
+  const provider =
+    options.provider ??
+    createGrokProvider({
+      mock,
+      apiKey: process.env.XAI_API_KEY,
+      baseUrl: process.env.XAI_BASE_URL,
+      fixtureItems: MOCK_SOURCE_ITEMS,
+    });
 
   const gathered = await gatherSources({
     topic: options.topic,
@@ -65,6 +76,18 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
     ? { since: new Date("2026-01-01T00:00:00.000Z"), until: new Date("2026-12-31T23:59:59.000Z") }
     : window;
 
+  const runValidate = (currentDraft: typeof draft, reviewSummary: string): FactCheckReport =>
+    validateDraft({
+      draft: currentDraft,
+      items,
+      topics,
+      review: { summary: reviewSummary },
+      warnings,
+      window: validationWindow,
+      config,
+    });
+
+  // One paid review for the initial draft — never re-review an unchanged draft.
   let review = await reviewDraft({
     draft,
     items,
@@ -72,39 +95,22 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
     config,
     provider,
   });
+  let factCheck = runValidate(draft, review.summary);
 
-  let factCheck = validateDraft({
-    draft,
-    items,
-    topics,
-    window: validationWindow,
-    config,
-  });
+  // Drive fixes by maxFixPasses (not capped by reviewPasses=1).
+  // Each changed draft gets exactly one follow-up review — never re-review an unchanged draft.
+  // reviewPasses is a review-budget floor: at least initial + one review per allowed fix.
+  const reviewBudget = Math.max(
+    config.limits.reviewPasses,
+    config.limits.maxFixPasses + 1,
+  );
+  let reviewsUsed = 1;
 
-  const reviewPasses = Math.max(1, config.limits.reviewPasses);
-  let fixPassesUsed = 0;
-
-  for (let reviewPass = 0; reviewPass < reviewPasses; reviewPass += 1) {
-    if (reviewPass > 0) {
-      review = await reviewDraft({
-        draft,
-        items,
-        topics,
-        config,
-        provider,
-      });
-      factCheck = validateDraft({
-        draft,
-        items,
-        topics,
-        window: validationWindow,
-        config,
-      });
-    }
-
-    if (review.passed && factCheck.passed) break;
-    if (fixPassesUsed >= config.limits.maxFixPasses) break;
-
+  for (
+    let fixPass = 0;
+    fixPass < config.limits.maxFixPasses && (!review.passed || !factCheck.passed);
+    fixPass += 1
+  ) {
     draft = await fixDraft({
       draft,
       items,
@@ -113,8 +119,10 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
       config,
       provider,
     });
-    fixPassesUsed += 1;
-
+    if (reviewsUsed >= reviewBudget) {
+      factCheck = runValidate(draft, review.summary);
+      break;
+    }
     review = await reviewDraft({
       draft,
       items,
@@ -122,13 +130,8 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
       config,
       provider,
     });
-    factCheck = validateDraft({
-      draft,
-      items,
-      topics,
-      window: validationWindow,
-      config,
-    });
+    reviewsUsed += 1;
+    factCheck = runValidate(draft, review.summary);
   }
 
   const result: PipelineResult = {
@@ -142,6 +145,20 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
     mock,
     warnings,
   };
+
+  // Final scan of the rendered Markdown (includes review.summary / metadata) before write/send.
+  const rendered = renderMarkdown(result);
+  factCheck = validateDraft({
+    draft,
+    items,
+    topics,
+    review,
+    warnings,
+    window: validationWindow,
+    config,
+    renderedMarkdown: rendered,
+  });
+  result.factCheck = factCheck;
 
   const shouldWrite =
     options.writeOutput !== false &&
@@ -157,20 +174,15 @@ export async function runPipeline(options: RunOptions): Promise<PipelineResult> 
   }
 
   if (options.telegram) {
-    if (!factCheck.passed) {
-      warnings.push(
-        "Telegram delivery blocked because factCheck.passed is false after review/fix passes.",
-      );
+    const delivery = await deliverTelegramIfAllowed({
+      factCheck,
+      draftMarkdown: renderMarkdown(result),
+      enabled: true,
+      send: options.telegramSender ?? sendTelegramDraft,
+    });
+    if (delivery.warning) {
+      warnings.push(delivery.warning);
       result.warnings = warnings;
-    } else {
-      const telegramResult = await sendTelegramDraft({
-        draftMarkdown: renderMarkdown(result),
-        enabled: true,
-      });
-      if (!telegramResult.sent && telegramResult.reason) {
-        warnings.push(`Telegram delivery skipped: ${telegramResult.reason}`);
-        result.warnings = warnings;
-      }
     }
   }
 

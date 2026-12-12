@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import pipelineConfig from "../src/config/pipeline.json" with { type: "json" };
 import { MOCK_SOURCE_ITEMS } from "../src/fixtures/mock-sources.js";
-import type { DigestDraft, PipelineConfig } from "../src/pipeline/types.js";
+import { renderMarkdown } from "../src/output/markdown.js";
+import type { DigestDraft, PipelineConfig, PipelineResult } from "../src/pipeline/types.js";
 import {
   extractCanonicalUrls,
   extractUrls,
@@ -73,6 +74,63 @@ describe("validateDraft", () => {
     expect(report.passed).toBe(false);
     expect(report.rejectedUrls).toContain(fake);
     expect(report.issues.some((issue) => issue.code.startsWith("hallucinated"))).toBe(true);
+  });
+
+  it("fails minLinks when the draft body has zero links even if the appendix has sources", () => {
+    const bodyWithoutLinks = `## Notes\n\nNo citations in the body.\n\n${"z".repeat(220)}`;
+    const draft = draftWith(bodyWithoutLinks, []);
+    const preview: PipelineResult = {
+      topic: "AI agents",
+      since: "7d",
+      items: MOCK_SOURCE_ITEMS,
+      topics: [],
+      draft,
+      review: { passed: true, clarityScore: 1, issues: [], summary: "ok" },
+      factCheck: {
+        passed: true,
+        issues: [],
+        verifiedUrls: [],
+        rejectedUrls: [],
+        charCount: bodyWithoutLinks.length,
+        linkCount: 0,
+        withinDateWindow: true,
+      },
+      mock: true,
+      warnings: [],
+    };
+
+    const report = validateDraft({
+      draft,
+      items: MOCK_SOURCE_ITEMS,
+      window,
+      config,
+      renderedMarkdown: renderMarkdown(preview),
+    });
+
+    expect(report.linkCount).toBe(0);
+    expect(report.passed).toBe(false);
+    expect(report.issues.some((issue) => issue.code === "missing_links")).toBe(true);
+  });
+
+  it("rejects unverified URLs that appear only in review.summary / rendered metadata", () => {
+    const real = MOCK_SOURCE_ITEMS[0]!.canonicalUrl;
+    const sneak = "https://sneaky.example/not-in-pool";
+    const draft = draftWith(
+      `## Notes\n\n- grounded ([s](${real}))\n- another ([s](${MOCK_SOURCE_ITEMS[1]!.canonicalUrl}))\n\n${"q".repeat(220)}`,
+      [real, MOCK_SOURCE_ITEMS[1]!.canonicalUrl],
+    );
+
+    const report = validateDraft({
+      draft,
+      items: MOCK_SOURCE_ITEMS,
+      window,
+      config,
+      review: { summary: `Looks good except see ${sneak}` },
+    });
+
+    expect(report.passed).toBe(false);
+    expect(report.rejectedUrls).toContain(sneak);
+    expect(report.linkCount).toBeGreaterThanOrEqual(2);
   });
 
   it("warns on undated sources without failing", () => {

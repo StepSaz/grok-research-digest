@@ -149,4 +149,14 @@ export interface RunOptions {
   telegram?: boolean;
   /** When false, skip writing Markdown to disk. */
   writeOutput?: boolean;
+  /** Injectable Telegram sender for tests. */
+  telegramSender?: (options: {
+    draftMarkdown: string;
+    enabled?: boolean;
+    botToken?: string;
+    chatId?: string;
+    fetchImpl?: typeof fetch;
+  }) => Promise<{ sent: boolean; reason?: string; messageId?: number }>;
+  /** Injectable Grok provider for tests. */
+  provider?: import("../providers/grok.js").GrokProvider;
 }

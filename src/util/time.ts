@@ -33,3 +33,14 @@ export function parseSince(since: string, now: Date = new Date()): DateWindow {
 export function toDateString(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
+
+/**
+ * xAI `x_search` treats `to_date` as an exclusive upper bound.
+ * Return the next UTC calendar day so posts from `until`'s date remain included.
+ */
+export function exclusiveToDateString(until: Date): string {
+  const next = new Date(
+    Date.UTC(until.getUTCFullYear(), until.getUTCMonth(), until.getUTCDate() + 1),
+  );
+  return toDateString(next);
+}

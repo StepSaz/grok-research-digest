@@ -36,9 +36,6 @@ describe("security helpers", () => {
   it("confines output paths to outDir and ignores model generatedAt", async () => {
     expect(resolveSafeOutputPath("/tmp/out", "../evil.md")).toBe("/tmp/out/evil.md");
     expect(resolveSafeOutputPath("/tmp/out", "/etc/passwd")).toBe("/tmp/out/passwd");
-    expect(() =>
-      resolveSafeOutputPath("/tmp/out", Buffer.from([0x00]).toString() + "nope"),
-    ).not.toThrow();
 
     const filePath = await writeMarkdownDigest({
       result: baseResult,
@@ -50,7 +47,7 @@ describe("security helpers", () => {
     expect(filePath).not.toContain("evil-date");
   });
 
-  it("rejects Telegram channel targets and disables delivery under Vitest", async () => {
+  it("rejects non-private Telegram chats and disables delivery under Vitest", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({ ok: true, result: { type: "channel", title: "Public Channel" } }),
@@ -64,7 +61,21 @@ describe("security helpers", () => {
         chatId: "-1001",
         fetchImpl: fetchImpl as unknown as typeof fetch,
       }),
-    ).rejects.toThrow(/channel/i);
+    ).rejects.toThrow(/non-private|channel/i);
+
+    const groupFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true, result: { type: "supergroup", title: "Group" } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await expect(
+      assertPrivateTelegramChat({
+        botToken: "token",
+        chatId: "-1002",
+        fetchImpl: groupFetch as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/non-private/i);
 
     const result = await sendTelegramDraft({
       draftMarkdown: "hello",

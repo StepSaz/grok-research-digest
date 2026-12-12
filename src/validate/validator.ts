@@ -3,6 +3,7 @@ import type {
   DigestDraft,
   FactCheckReport,
   PipelineConfig,
+  ReviewFeedback,
   SelectedTopic,
   SourceItem,
   ValidationIssue,
@@ -28,22 +29,42 @@ export function extractCanonicalUrls(text: string): string[] {
   return canonicals;
 }
 
-/** Flatten the draft and related fields into the text that will appear in Markdown. */
+/** Draft fields that count toward minLinks / linkCount (excludes source appendix). */
+export function buildDraftBodyCorpus(draft: DigestDraft): string {
+  return [
+    draft.title,
+    draft.summary,
+    draft.body,
+    ...draft.sections.flatMap((section) => [section.heading, section.body]),
+  ].join("\n");
+}
+
+/**
+ * Full output corpus for hallucinated-URL scanning: draft, themes, review text,
+ * source appendix, and optional already-rendered Markdown.
+ */
 export function buildValidationCorpus(options: {
   draft: DigestDraft;
   topics?: SelectedTopic[];
   items?: SourceItem[];
+  review?: Pick<ReviewFeedback, "summary">;
+  warnings?: string[];
 }): string {
   const parts = [
-    options.draft.title,
-    options.draft.summary,
-    options.draft.body,
-    ...options.draft.sections.flatMap((section) => [section.heading, section.body]),
+    buildDraftBodyCorpus(options.draft),
     ...options.draft.citations,
   ];
 
   for (const topic of options.topics ?? []) {
     parts.push(topic.title, topic.rationale, ...topic.citations);
+  }
+
+  if (options.review?.summary) {
+    parts.push(options.review.summary);
+  }
+
+  for (const warning of options.warnings ?? []) {
+    parts.push(warning);
   }
 
   for (const item of options.items ?? []) {
@@ -59,20 +80,28 @@ export function validateDraft(options: {
   window: DateWindow;
   config: PipelineConfig;
   topics?: SelectedTopic[];
+  review?: Pick<ReviewFeedback, "summary">;
+  warnings?: string[];
+  /** Final rendered Markdown (including metadata). Still scanned for unverified URLs. */
   renderedMarkdown?: string;
 }): FactCheckReport {
   const issues: ValidationIssue[] = [];
   const pool = new Set(options.items.map((item) => canonicalizeUrl(item.canonicalUrl || item.url)));
 
-  const draftText =
+  const bodyCorpus = buildDraftBodyCorpus(options.draft);
+  const bodyCanonicals = extractCanonicalUrls(bodyCorpus);
+
+  const fullCorpus =
     options.renderedMarkdown ??
     buildValidationCorpus({
       draft: options.draft,
       topics: options.topics,
       items: options.items,
+      review: options.review,
+      warnings: options.warnings,
     });
 
-  const foundCanonicals = extractCanonicalUrls(draftText);
+  const foundCanonicals = extractCanonicalUrls(fullCorpus);
   const verifiedUrls: string[] = [];
   const rejectedUrls: string[] = [];
 
@@ -101,12 +130,14 @@ export function validateDraft(options: {
     }
   }
 
-  const linkCount = verifiedUrls.length;
+  // minLinks / linkCount come from draft body fields only — never the appendix.
+  const bodyVerified = bodyCanonicals.filter((url) => pool.has(url));
+  const linkCount = bodyVerified.length;
   if (linkCount < options.config.limits.minLinks) {
     issues.push({
       code: "missing_links",
       severity: "error",
-      message: `Expected at least ${options.config.limits.minLinks} verified links, found ${linkCount}.`,
+      message: `Expected at least ${options.config.limits.minLinks} verified links in the draft body, found ${linkCount}.`,
     });
   }
 
@@ -161,7 +192,7 @@ export function validateDraft(options: {
   return {
     passed: !hasError,
     issues,
-    verifiedUrls,
+    verifiedUrls: bodyVerified,
     rejectedUrls: [...new Set(rejectedUrls)],
     charCount,
     linkCount,

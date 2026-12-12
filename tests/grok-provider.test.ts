@@ -59,7 +59,7 @@ describe("Grok provider request shaping", () => {
     expect(body).not.toHaveProperty("search_parameters");
   });
 
-  it("extracts verified urls from Responses annotations and marks undated items", () => {
+  it("only accepts annotation-verified urls and rejects empty-citation freeform text", () => {
     const payload = {
       output: [
         {
@@ -104,7 +104,15 @@ describe("Grok provider request shaping", () => {
     expect(items).toHaveLength(1);
     expect(items[0]?.canonicalUrl).toBe("https://example.com/annotated");
     expect(items[0]?.dateUnknown).toBe(true);
-    expect(items[0]?.publishedAt).toBe("");
+
+    const rejected = parseSearchItems(
+      JSON.stringify({
+        items: [{ title: "Only freeform", url: "https://evil.example/freeform" }],
+      }),
+      [],
+      { output: [] },
+    );
+    expect(rejected).toEqual([]);
   });
 
   it("posts chat completions with Authorization and retries on 429", async () => {

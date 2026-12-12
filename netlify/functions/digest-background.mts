@@ -1,6 +1,7 @@
 /**
  * Optional Netlify Background Function entrypoint (`*-background`).
  *
+ * Netlify Functions v2 default export: `(req: Request) => Response`.
  * Public HTTP invocations always require `Authorization: Bearer <DIGEST_WEBHOOK_SECRET>`.
  *
  * Netlify returns HTTP 202 Accepted to the caller immediately for background
@@ -12,65 +13,47 @@
 
 import { runPipeline } from "../../src/pipeline/run.js";
 
-type NetlifyEvent = {
-  httpMethod?: string;
-  headers?: Record<string, string | undefined>;
-  body?: string | null;
-  isBase64Encoded?: boolean;
-};
+type NetlifyContext = Record<string, unknown>;
 
-type NetlifyResponse = {
-  statusCode: number;
-  headers?: Record<string, string>;
-  body: string;
-};
-
-function json(statusCode: number, payload: unknown): NetlifyResponse {
-  return {
-    statusCode,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  };
-}
-
-function getBearerToken(headers: Record<string, string | undefined> = {}): string | undefined {
-  const raw = headers.authorization ?? headers.Authorization;
+function getBearerToken(req: Request): string | undefined {
+  const raw = req.headers.get("authorization") ?? req.headers.get("Authorization");
   if (!raw) return undefined;
   const match = /^Bearer\s+(.+)$/i.exec(raw);
   return match?.[1]?.trim();
 }
 
-function parseBody(event: NetlifyEvent): Record<string, unknown> {
-  if (!event.body) return {};
-  const raw = event.isBase64Encoded
-    ? Buffer.from(event.body, "base64").toString("utf8")
-    : event.body;
+async function parseBody(req: Request): Promise<Record<string, unknown>> {
+  const text = await req.text();
+  if (!text) return {};
   try {
-    return JSON.parse(raw) as Record<string, unknown>;
+    return JSON.parse(text) as Record<string, unknown>;
   } catch {
     return {};
   }
 }
 
-function authorize(event: NetlifyEvent): NetlifyResponse | undefined {
-  const expected = process.env.DIGEST_WEBHOOK_SECRET;
-  if (!expected) {
-    return json(500, { error: "DIGEST_WEBHOOK_SECRET is not configured" });
-  }
-
-  const provided = getBearerToken(event.headers);
-  if (!provided || provided !== expected) {
-    return json(401, { error: "Unauthorized" });
-  }
-
-  return undefined;
+function jsonResponse(status: number, payload: unknown): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
-export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
-  const denied = authorize(event);
-  if (denied) return denied;
+export default async function digestBackground(
+  req: Request,
+  _context?: NetlifyContext,
+): Promise<Response> {
+  const expected = process.env.DIGEST_WEBHOOK_SECRET;
+  if (!expected) {
+    return jsonResponse(500, { error: "DIGEST_WEBHOOK_SECRET is not configured" });
+  }
 
-  const body = parseBody(event);
+  const provided = getBearerToken(req);
+  if (!provided || provided !== expected) {
+    return jsonResponse(401, { error: "Unauthorized" });
+  }
+
+  const body = await parseBody(req);
   const topic =
     (typeof body.topic === "string" && body.topic) ||
     process.env.DIGEST_TOPIC ||
@@ -84,7 +67,6 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
     process.env.DIGEST_MOCK === "1" ||
     !process.env.XAI_API_KEY;
 
-  // Serverless filesystem is ephemeral; default under /tmp unless overridden.
   process.env.DIGEST_SERVERLESS ??= "1";
   process.env.DIGEST_OUTPUT_DIR ??= "/tmp/grok-research-digest";
 
@@ -95,13 +77,12 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
       mock,
       format: "markdown",
       outDir: process.env.DIGEST_OUTPUT_DIR,
-      // Only deliver when explicitly enabled AND validation passed (enforced in runPipeline).
       telegram: process.env.DIGEST_TELEGRAM === "1",
     });
 
     // Note: for Netlify Background Functions the platform already returned 202 to
     // the caller. This payload is mainly for logs / local non-background invokes.
-    return json(202, {
+    return jsonResponse(202, {
       ok: true,
       accepted: true,
       topic: result.topic,
@@ -115,9 +96,8 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
         "Draft only. Background functions acknowledge with 202 immediately; this metadata is not the HTTP response body in production.",
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return json(500, { ok: false, error: message });
+    console.error("digest-background failed", error);
+    // Background function failures must be rethrown so Netlify can surface/retry them.
+    throw error;
   }
 }
-
-export default { handler };

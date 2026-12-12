@@ -6,7 +6,7 @@ import {
 } from "../providers/grok.js";
 import { fetchHnItems } from "../sources/hn.js";
 import { fetchRssItems } from "../sources/rss.js";
-import { toDateString } from "../util/time.js";
+import { exclusiveToDateString, toDateString } from "../util/time.js";
 import type {
   DateWindow,
   PipelineConfig,
@@ -123,7 +123,8 @@ async function gatherLiveSearch(options: GatherOptions): Promise<SourceItem[]> {
     mode: options.config.search.mode,
     sources: options.config.search.sources,
     fromDate: toDateString(options.window.since),
-    toDate: toDateString(options.window.until),
+    // x_search to_date is exclusive — use tomorrow UTC so today's posts are included.
+    toDate: exclusiveToDateString(options.window.until),
     maxSearchResults: options.config.search.maxSearchResults,
     returnCitations: options.config.search.returnCitations,
   });

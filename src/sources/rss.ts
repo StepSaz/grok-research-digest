@@ -1,3 +1,4 @@
+import dns from "node:dns/promises";
 import { canonicalizeUrl, hashString } from "../providers/grok.js";
 import type { DateWindow, SourceItem } from "../pipeline/types.js";
 
@@ -8,12 +9,19 @@ export interface RssFeedConfig {
   tags?: string[];
 }
 
+export type DnsLookupFn = (
+  hostname: string,
+  options: { all: true },
+) => Promise<Array<{ address: string; family: number }>>;
+
 export interface FetchRssOptions {
   feeds: RssFeedConfig[];
   window: DateWindow;
   fetchImpl?: typeof fetch;
   maxItemsPerFeed?: number;
   maxRedirects?: number;
+  /** Injectable DNS lookup for SSRF tests. */
+  dnsLookup?: DnsLookupFn;
 }
 
 function decodeXmlEntities(value: string): string {
@@ -51,17 +59,39 @@ function parseDate(value: string | undefined): Date | undefined {
   return date;
 }
 
-function isPrivateIpv4(hostname: string): boolean {
-  const parts = hostname.split(".").map((part) => Number(part));
-  if (parts.length !== 4 || parts.some((part) => Number.isNaN(part))) return false;
+export function isBlockedIpAddress(address: string): boolean {
+  const value = address.toLowerCase().trim();
+
+  if (value.includes(":")) {
+    const normalized = value.replace(/^\[|\]$/g, "");
+    if (normalized === "::1") return true;
+    if (normalized.startsWith("fe80:")) return true; // link-local
+    if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true; // ULA
+    if (normalized.startsWith("::ffff:")) {
+      const mapped = normalized.slice("::ffff:".length);
+      return isBlockedIpAddress(mapped);
+    }
+    // IPv6 loopback / unspecified
+    if (normalized === "::" || normalized === "0:0:0:0:0:0:0:0" || normalized === "0:0:0:0:0:0:0:1") {
+      return true;
+    }
+    return false;
+  }
+
+  const parts = value.split(".").map((part) => Number(part));
+  if (parts.length !== 4 || parts.some((part) => Number.isNaN(part) || part < 0 || part > 255)) {
+    return true;
+  }
   const [a, b] = parts as [number, number, number, number];
+  if (a === 0) return true; // "this" network
   if (a === 10) return true;
   if (a === 127) return true;
-  if (a === 0) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // carrier-grade NAT
+  if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
+  if (a >= 224) return true; // multicast / reserved
   return false;
 }
 
@@ -91,19 +121,13 @@ export function assertPublicHttpUrl(urlString: string): URL {
     throw new Error(`Refusing loopback/private host: ${host}`);
   }
 
-  if (isPrivateIpv4(host)) {
+  if (!host.includes(":") && /^\d+\.\d+\.\d+\.\d+$/.test(host) && isBlockedIpAddress(host)) {
     throw new Error(`Refusing private IPv4 host: ${host}`);
   }
 
   if (host.includes(":")) {
-    // Basic IPv6 local/link-local rejection.
     const normalized = host.replace(/^\[|\]$/g, "");
-    if (
-      normalized === "::1" ||
-      normalized.startsWith("fc") ||
-      normalized.startsWith("fd") ||
-      normalized.startsWith("fe80")
-    ) {
+    if (isBlockedIpAddress(normalized)) {
       throw new Error(`Refusing private IPv6 host: ${host}`);
     }
   }
@@ -111,15 +135,35 @@ export function assertPublicHttpUrl(urlString: string): URL {
   return url;
 }
 
+export async function assertResolvedPublicHttpUrl(
+  urlString: string,
+  dnsLookup: DnsLookupFn = dns.lookup as DnsLookupFn,
+): Promise<URL> {
+  const url = assertPublicHttpUrl(urlString);
+  const records = await dnsLookup(url.hostname, { all: true });
+  if (!records.length) {
+    throw new Error(`DNS lookup returned no addresses for ${url.hostname}`);
+  }
+  for (const record of records) {
+    if (isBlockedIpAddress(record.address)) {
+      throw new Error(
+        `Refusing host ${url.hostname} resolving to blocked address ${record.address}`,
+      );
+    }
+  }
+  return url;
+}
+
 async function fetchWithRedirectGuards(
   initialUrl: string,
   fetchImpl: typeof fetch,
   maxRedirects: number,
+  dnsLookup: DnsLookupFn,
 ): Promise<Response> {
-  let current = assertPublicHttpUrl(initialUrl).toString();
+  let current = (await assertResolvedPublicHttpUrl(initialUrl, dnsLookup)).toString();
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
-    assertPublicHttpUrl(current);
+    await assertResolvedPublicHttpUrl(current, dnsLookup);
     const response = await fetchImpl(current, {
       redirect: "manual",
       headers: {
@@ -189,12 +233,18 @@ export async function fetchRssItems(options: FetchRssOptions): Promise<SourceIte
   const fetchImpl = options.fetchImpl ?? fetch;
   const maxItemsPerFeed = options.maxItemsPerFeed ?? 20;
   const maxRedirects = options.maxRedirects ?? 3;
+  const dnsLookup = options.dnsLookup ?? (dns.lookup as DnsLookupFn);
   const collected: SourceItem[] = [];
 
   for (const feed of options.feeds) {
     try {
-      assertPublicHttpUrl(feed.url);
-      const response = await fetchWithRedirectGuards(feed.url, fetchImpl, maxRedirects);
+      await assertResolvedPublicHttpUrl(feed.url, dnsLookup);
+      const response = await fetchWithRedirectGuards(
+        feed.url,
+        fetchImpl,
+        maxRedirects,
+        dnsLookup,
+      );
       if (!response.ok) continue;
       const xml = await response.text();
       const parsed = parseRssOrAtom(xml, feed, options.window).slice(0, maxItemsPerFeed);

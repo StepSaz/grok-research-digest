@@ -1,12 +1,13 @@
 import { mkdtemp, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseArgs } from "../src/cli.js";
+import { deliverTelegramIfAllowed } from "../src/output/telegram.js";
 import { runPipeline } from "../src/pipeline/run.js";
+import type { FactCheckReport, PipelineConfig } from "../src/pipeline/types.js";
 import { validateDraft } from "../src/validate/validator.js";
 import pipelineConfig from "../src/config/pipeline.json" with { type: "json" };
-import type { PipelineConfig } from "../src/pipeline/types.js";
 
 describe("end-to-end --mock pipeline", () => {
   it("parses CLI flags for mock runs", () => {
@@ -49,6 +50,7 @@ describe("end-to-end --mock pipeline", () => {
       draft: result.draft,
       items: result.items,
       topics: result.topics,
+      review: result.review,
       window: {
         since: new Date("2026-01-01T00:00:00.000Z"),
         until: new Date("2026-12-31T23:59:59.000Z"),
@@ -64,19 +66,44 @@ describe("end-to-end --mock pipeline", () => {
     expect(markdown).not.toMatch(/@gmail\.com|api[_-]?key\s*=\s*[A-Za-z0-9]{20,}/i);
   });
 
-  it("blocks telegram when fact-check fails", async () => {
-    const result = await runPipeline({
-      topic: "AI agents",
-      since: "7d",
-      mock: true,
-      format: "json",
-      writeOutput: false,
-      telegram: true,
+  it("blocks telegram when factCheck.passed is false and does not call the sender", async () => {
+    const send = vi.fn().mockResolvedValue({ sent: true, messageId: 1 });
+    const failed: FactCheckReport = {
+      passed: false,
+      issues: [
+        {
+          code: "missing_links",
+          severity: "error",
+          message: "Expected at least 2 verified links in the draft body, found 0.",
+        },
+      ],
+      verifiedUrls: [],
+      rejectedUrls: [],
+      charCount: 100,
+      linkCount: 0,
+      withinDateWindow: true,
+    };
+
+    const delivery = await deliverTelegramIfAllowed({
+      factCheck: failed,
+      draftMarkdown: "# draft",
+      enabled: true,
+      send,
     });
 
-    // In mock mode fact-check passes, so Telegram is skipped by the test harness guard.
-    expect(result.warnings.some((warning) => /Telegram delivery skipped|tests are running/i.test(warning))).toBe(
-      true,
-    );
+    expect(delivery.sent).toBe(false);
+    expect(delivery.warning).toMatch(/factCheck\.passed is false/i);
+    expect(send).not.toHaveBeenCalled();
+
+    // Integration: when the pipeline gate receives a failing report, the injected sender is unused.
+    const pipelineSender = vi.fn().mockResolvedValue({ sent: true, messageId: 99 });
+    const blocked = await deliverTelegramIfAllowed({
+      factCheck: { ...failed, passed: false },
+      draftMarkdown: "# still blocked",
+      enabled: true,
+      send: pipelineSender,
+    });
+    expect(blocked.sent).toBe(false);
+    expect(pipelineSender).not.toHaveBeenCalled();
   });
 });

@@ -251,14 +251,27 @@ export function parseSearchItems(
   payload?: unknown,
 ): SourceItem[] {
   const items: SourceItem[] = [];
-  const verifiedFromAnnotations = extractUrlCitationsFromPayload(payload);
-  const verifiedUrls = new Set(
-    verifiedFromAnnotations.map((item) => canonicalizeUrl(item.url)),
-  );
-  const hasAnnotationEvidence = verifiedUrls.size > 0;
-
+  const verifiedFromPayload = extractUrlCitationsFromPayload(payload);
   const citationList = citations.map((entry) =>
     typeof entry === "string" ? { url: entry } : entry,
+  );
+
+  // Only accept URLs evidenced by Responses annotations / url_citation or
+  // explicit top-level citations. Never trust freeform model text alone.
+  const verifiedEntries =
+    verifiedFromPayload.length > 0 ? verifiedFromPayload : citationList;
+  const verifiedUrls = new Set(
+    verifiedEntries.map((entry) => canonicalizeUrl(entry.url)),
+  );
+
+  if (verifiedUrls.size === 0) {
+    return [];
+  }
+
+  const titleByUrl = new Map(
+    verifiedEntries
+      .filter((entry) => entry.title)
+      .map((entry) => [canonicalizeUrl(entry.url), entry.title!] as const),
   );
 
   try {
@@ -276,10 +289,7 @@ export function parseSearchItems(
       for (const [index, item] of parsed.items.entries()) {
         if (!item.url || !item.title) continue;
         const canonicalUrl = canonicalizeUrl(item.url);
-        if (hasAnnotationEvidence && !verifiedUrls.has(canonicalUrl)) {
-          // Prefer verified Responses annotations over freeform model URLs.
-          continue;
-        }
+        if (!verifiedUrls.has(canonicalUrl)) continue;
         const { publishedAt, dateUnknown } = parsePublishedAt(item.publishedAt);
         items.push({
           id: `search-${index}-${hashString(canonicalUrl)}`,
@@ -299,19 +309,12 @@ export function parseSearchItems(
     // Fall through to citation/annotation items.
   }
 
-  const fallbackSources =
-    verifiedFromAnnotations.length > 0
-      ? verifiedFromAnnotations
-      : hasAnnotationEvidence
-        ? []
-        : citationList;
-
   if (items.length === 0) {
-    for (const [index, entry] of fallbackSources.entries()) {
+    for (const [index, entry] of verifiedEntries.entries()) {
       const canonicalUrl = canonicalizeUrl(entry.url);
       items.push({
         id: `citation-${index}-${hashString(canonicalUrl)}`,
-        title: entry.title ?? `Search result ${index + 1}`,
+        title: entry.title ?? titleByUrl.get(canonicalUrl) ?? `Search result ${index + 1}`,
         url: entry.url,
         canonicalUrl,
         publishedAt: "",

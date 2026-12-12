@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { assertPublicHttpUrl, fetchRssItems, parseRssOrAtom } from "../src/sources/rss.js";
+import {
+  assertPublicHttpUrl,
+  assertResolvedPublicHttpUrl,
+  fetchRssItems,
+  isBlockedIpAddress,
+  parseRssOrAtom,
+} from "../src/sources/rss.js";
 
 const sampleRss = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
@@ -66,17 +72,28 @@ describe("parseRssOrAtom", () => {
     expect(() => assertPublicHttpUrl("http://127.0.0.1/feed.xml")).toThrow(/loopback|private/i);
     expect(() => assertPublicHttpUrl("file:///etc/passwd")).toThrow(/non-http/i);
     expect(() => assertPublicHttpUrl("http://192.168.1.10/feed.xml")).toThrow(/private/i);
+    expect(isBlockedIpAddress("169.254.169.254")).toBe(true);
+    expect(isBlockedIpAddress("::1")).toBe(true);
   });
 
-  it("blocks redirects to private hosts", async () => {
-    const fetchImpl = vi
+  it("resolves DNS and rejects hosts that map to private addresses", async () => {
+    const lookup = vi.fn().mockResolvedValue([{ address: "10.0.0.5", family: 4 }]);
+    await expect(
+      assertResolvedPublicHttpUrl("https://evil.example/feed.xml", lookup),
+    ).rejects.toThrow(/blocked address/i);
+  });
+
+  it("blocks redirects to private hosts after DNS checks", async () => {
+    const lookup = vi
       .fn()
-      .mockResolvedValueOnce(
-        new Response(null, {
-          status: 302,
-          headers: { location: "http://127.0.0.1/secret.xml" },
-        }),
-      );
+      .mockResolvedValueOnce([{ address: "93.184.216.34", family: 4 }])
+      .mockResolvedValueOnce([{ address: "127.0.0.1", family: 4 }]);
+    const fetchImpl = vi.fn().mockResolvedValueOnce(
+      new Response(null, {
+        status: 302,
+        headers: { location: "http://metadata.example/secret.xml" },
+      }),
+    );
 
     const items = await fetchRssItems({
       feeds: [{ id: "safe", name: "Safe", url: "https://example.com/feed.xml" }],
@@ -85,6 +102,7 @@ describe("parseRssOrAtom", () => {
         until: new Date("2026-03-10T00:00:00.000Z"),
       },
       fetchImpl: fetchImpl as unknown as typeof fetch,
+      dnsLookup: lookup,
     });
 
     expect(items).toEqual([]);
