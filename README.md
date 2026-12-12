@@ -98,7 +98,7 @@ npm run lint
 1. Connect this repo to Netlify.
 2. Build command: `npm run build` (see `netlify.toml`).
 3. Set `XAI_API_KEY` and `DIGEST_WEBHOOK_SECRET` in Netlify env vars.
-4. Invoke `/.netlify/functions/digest-background` with `Authorization: Bearer <DIGEST_WEBHOOK_SECRET>` or enable a schedule.
+4. Invoke `/.netlify/functions/digest-background` with `Authorization: Bearer <DIGEST_WEBHOOK_SECRET>`. Optional cron uses the separate `digest-scheduled` function.
 
 Details: [`docs/deploy-netlify.md`](docs/deploy-netlify.md).
 

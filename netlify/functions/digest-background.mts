@@ -1,9 +1,8 @@
 /**
  * Optional Netlify Background Function entrypoint.
  *
- * Triggered by:
- * - HTTP webhook with `Authorization: Bearer <DIGEST_WEBHOOK_SECRET>`
- * - Netlify scheduled cron (configure in netlify.toml)
+ * Public HTTP invocations always require `Authorization: Bearer <DIGEST_WEBHOOK_SECRET>`.
+ * Request method and caller-supplied headers are not treated as proof of a scheduler run.
  *
  * Always produces draft-only output. Never auto-publishes.
  */
@@ -32,14 +31,10 @@ function json(statusCode: number, payload: unknown): NetlifyResponse {
 }
 
 function getBearerToken(headers: Record<string, string | undefined> = {}): string | undefined {
-  const raw =
-    headers.authorization ??
-    headers.Authorization ??
-    headers["x-webhook-secret"] ??
-    headers["X-Webhook-Secret"];
+  const raw = headers.authorization ?? headers.Authorization;
   if (!raw) return undefined;
   const match = /^Bearer\s+(.+)$/i.exec(raw);
-  return match?.[1]?.trim() ?? raw.trim();
+  return match?.[1]?.trim();
 }
 
 function parseBody(event: NetlifyEvent): Record<string, unknown> {
@@ -54,24 +49,23 @@ function parseBody(event: NetlifyEvent): Record<string, unknown> {
   }
 }
 
-export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
+function authorize(event: NetlifyEvent): NetlifyResponse | undefined {
   const expected = process.env.DIGEST_WEBHOOK_SECRET;
-  const provided = getBearerToken(event.headers);
-
-  // Scheduled invocations may omit Authorization; require the secret only for HTTP webhooks.
-  const isScheduler =
-    event.headers?.["x-netlify-event"] === "schedule" ||
-    event.httpMethod === undefined ||
-    event.httpMethod === "GET";
-
-  if (!isScheduler) {
-    if (!expected) {
-      return json(500, { error: "DIGEST_WEBHOOK_SECRET is not configured" });
-    }
-    if (!provided || provided !== expected) {
-      return json(401, { error: "Unauthorized" });
-    }
+  if (!expected) {
+    return json(500, { error: "DIGEST_WEBHOOK_SECRET is not configured" });
   }
+
+  const provided = getBearerToken(event.headers);
+  if (!provided || provided !== expected) {
+    return json(401, { error: "Unauthorized" });
+  }
+
+  return undefined;
+}
+
+export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
+  const denied = authorize(event);
+  if (denied) return denied;
 
   const body = parseBody(event);
   const topic =

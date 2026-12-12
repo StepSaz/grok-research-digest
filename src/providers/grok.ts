@@ -31,6 +31,8 @@ export interface LiveSearchOptions {
   search: SearchParameters;
   temperature?: number;
   maxRetries?: number;
+  /** Used when a result has no publication date. Must fall inside the gather window. */
+  fallbackPublishedAt?: string;
 }
 
 export interface GrokChatResponse {
@@ -175,9 +177,23 @@ function extractCitations(payload: unknown): string[] {
   return citations.filter((c): c is string => typeof c === "string");
 }
 
-function parseSearchItems(content: string, citations: string[]): SourceItem[] {
+export function resolvePublishedAt(
+  value: string | undefined,
+  fallbackPublishedAt: string,
+): string {
+  if (value) {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+  }
+  return fallbackPublishedAt;
+}
+
+export function parseSearchItems(
+  content: string,
+  citations: string[],
+  fallbackPublishedAt: string,
+): SourceItem[] {
   const items: SourceItem[] = [];
-  const now = new Date().toISOString();
 
   try {
     const parsed = JSON.parse(content) as {
@@ -199,7 +215,7 @@ function parseSearchItems(content: string, citations: string[]): SourceItem[] {
           title: item.title,
           url: item.url,
           canonicalUrl,
-          publishedAt: item.publishedAt ?? now,
+          publishedAt: resolvePublishedAt(item.publishedAt, fallbackPublishedAt),
           summary: item.summary,
           sourceName: item.sourceName ?? "Grok Live Search",
           kind: item.kind ?? "web",
@@ -219,7 +235,7 @@ function parseSearchItems(content: string, citations: string[]): SourceItem[] {
         title: `Search result ${index + 1}`,
         url,
         canonicalUrl,
-        publishedAt: now,
+        publishedAt: fallbackPublishedAt,
         summary: content.slice(0, 280),
         sourceName: "Grok Live Search",
         kind: url.includes("x.com") || url.includes("twitter.com") ? "x" : "web",
@@ -318,10 +334,15 @@ export class GrokClient implements GrokProvider {
     const payload = await this.requestJson("/responses", body, options.maxRetries ?? 3);
     const content = extractTextFromResponses(payload);
     const citations = extractCitations(payload);
+    const fallbackPublishedAt =
+      options.fallbackPublishedAt ??
+      (options.search.to_date
+        ? `${options.search.to_date}T23:59:59.000Z`
+        : (options.search.from_date ?? "1970-01-01T00:00:00.000Z"));
     return {
       content,
       citations,
-      items: parseSearchItems(content, citations),
+      items: parseSearchItems(content, citations, fallbackPublishedAt),
     };
   }
 

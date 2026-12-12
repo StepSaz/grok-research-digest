@@ -13,7 +13,8 @@ This project can run on a laptop via the CLI. Netlify is optional for scheduled 
 | Name | Required | Notes |
 | --- | --- | --- |
 | `XAI_API_KEY` | for live digests | Omit or set `DIGEST_MOCK=1` for fixture runs |
-| `DIGEST_WEBHOOK_SECRET` | for HTTP webhooks | Compared to `Authorization: Bearer …` |
+| `DIGEST_WEBHOOK_SECRET` | for the public background function | Required on every HTTP request, including GET. Compared to `Authorization: Bearer …` |
+| `DIGEST_SCHEDULE_ENABLED` | for cron | Set to `1` only after `digest-scheduled` has a Netlify schedule. Scheduled functions are not publicly invokable by URL. |
 | `DIGEST_OUTPUT_DIR` | no | Where Markdown is written in the function runtime |
 | `DIGEST_TOPIC` | no | Default topic for scheduled runs |
 | `DIGEST_SINCE` | no | Default window (e.g. `7d`) |
@@ -42,7 +43,13 @@ A successful call returns HTTP `202` with draft metadata. Content is **not** pub
 
 ## Scheduled cron
 
-Uncomment or add a schedule for `digest-background` in `netlify.toml` / the Netlify UI, for example weekly. Scheduled invocations skip the Bearer check (Netlify scheduler path) but still produce draft-only output.
+Use `digest-scheduled`, not the public background endpoint. Netlify scheduled functions cannot be invoked by URL once a schedule is configured.
+
+1. Uncomment the `digest-scheduled` schedule in `netlify.toml`.
+2. Set `DIGEST_SCHEDULE_ENABLED=1`.
+3. The handler also requires a scheduler `next_run` payload.
+
+The public `digest-background` function always requires the Bearer secret. Request method and caller-supplied headers are not accepted as scheduler proof.
 
 ## Local function tip
 

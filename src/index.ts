@@ -14,6 +14,8 @@ export {
   buildResponsesBody,
   searchParametersToTools,
   canonicalizeUrl,
+  parseSearchItems,
+  resolvePublishedAt,
 } from "./providers/grok.js";
 export { parseRssOrAtom, fetchRssItems } from "./sources/rss.js";
 export { fetchHnItems, parseHnHits } from "./sources/hn.js";

@@ -102,10 +102,12 @@ async function gatherLiveSearch(options: GatherOptions): Promise<SourceItem[]> {
     query: options.topic,
     search,
     temperature: options.config.temperature.search,
+    fallbackPublishedAt: options.window.until.toISOString(),
   });
 
   return result.items.filter((item) => {
     const published = new Date(item.publishedAt);
+    if (Number.isNaN(published.getTime())) return false;
     return published >= options.window.since && published <= options.window.until;
   });
 }
